@@ -73,8 +73,11 @@
     }
     const result = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error(typeof result?.error === 'string' ?
+      const error = new Error(typeof result?.error === 'string' ?
         result.error : 'O servidor não conseguiu concluir a operação SSH.');
+      error.code = result?.code;
+      error.hostKey = result?.host_key;
+      throw error;
     }
     return result;
   }
@@ -126,6 +129,8 @@
     if (!previous) return;
     view = null;
     password.value = '';
+    previous.initialConnect = null;
+    previous.pendingPassword = undefined;
     release(previous, { keepalive });
     previous.metadata?.abort();
     previous.observer?.disconnect();
@@ -294,10 +299,20 @@
       current.details = details;
       current.message = details.configured ? '' : 'Cadastre a conexão SSH para abrir o terminal.';
       render(current);
+      const start = current.initialConnect &&
+        (details.auth !== 'password' || current.initialConnect.password);
+      if (details.configured && start) {
+        current.pendingPassword = details.auth === 'password' ? current.initialConnect.password : undefined;
+        current.initialConnect = null;
+        startConnection(current);
+        return;
+      }
+      current.initialConnect = null;
       if (details.configured) (details.auth === 'password' ? password : connect).focus();
       else configuration.focus();
     } catch (error) {
       if (!attached(current)) return;
+      current.initialConnect = null;
       current.message = '';
       current.error = error.message;
       current.loadFailed = true;
@@ -306,20 +321,33 @@
     }
   }
 
-  login.addEventListener('submit', async event => {
-    event.preventDefault();
-    const current = view;
-    if (!current || current.connecting || current.session || !current.terminal) return;
+  async function startConnection(current) {
     const { cols, rows } = current.terminal;
     const body = { node_id: current.nodeId, cols, rows };
-    if (current.details.auth === 'password') body.password = password.value;
-    password.value = '';
+    const open = () => request('/open', { body: { ...body, password: current.pendingPassword } });
     current.connecting = true;
     current.message = 'Abrindo a sessão SSH…';
     current.error = '';
     render(current);
     try {
-      const result = await request('/open', { body });
+      let result;
+      try {
+        result = await open();
+      } catch (error) {
+        if (!attached(current)) return;
+        if (error.code !== 'host_key_untrusted' || typeof window.confirmRouterHostKey !== 'function') throw error;
+        current.message = 'Aguardando confirmação da chave do equipamento…';
+        render(current);
+        const trusted = await window.confirmRouterHostKey(error, current.nodeId);
+        if (!attached(current)) return;
+        if (!trusted) {
+          current.message = 'Conexão SSH cancelada.';
+          return;
+        }
+        current.message = 'Abrindo a sessão SSH…';
+        render(current);
+        result = await open();
+      }
       const sessionId = result?.session_id;
       if (typeof sessionId !== 'string' || !sessionId) {
         throw new Error('O servidor não retornou uma sessão SSH válida.');
@@ -346,12 +374,23 @@
       current.message = '';
       current.error = error.message;
     } finally {
+      current.pendingPassword = undefined;
       current.connecting = false;
       if (attached(current)) {
         render(current);
         if (current.error) errorBox.focus();
+        else if (!current.session) (current.details.auth === 'password' ? password : connect).focus();
       }
     }
+  }
+
+  login.addEventListener('submit', event => {
+    event.preventDefault();
+    const current = view;
+    if (!current || current.connecting || current.session || !current.terminal) return;
+    current.pendingPassword = current.details.auth === 'password' ? password.value : undefined;
+    password.value = '';
+    startConnection(current);
   });
 
   disconnect.addEventListener('click', async () => {
@@ -393,11 +432,12 @@
   });
 
   window.routerTerminal = {
-    open(nodeId, name) {
+    open(nodeId, name, { password: initialPassword, connect: connectOnOpen } = {}) {
       if (dialog.open) return;
       dispose(true);
       view = { nodeId, name, details: null, session: null, terminal: null, connecting: false,
-        loadFailed: false, message: '', error: '' };
+        initialConnect: connectOnOpen ? { password: initialPassword } : null,
+        pendingPassword: undefined, loadFailed: false, message: '', error: '' };
       render(view);
       dialog.showModal();
       find('#router-terminal-title').focus();

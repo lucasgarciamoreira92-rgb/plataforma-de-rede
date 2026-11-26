@@ -76,7 +76,13 @@ async function api(path, method = 'GET', body) {
   } catch {
     throw new Error('A resposta do servidor não pôde ser lida.');
   }
-  if (!response.ok) throw new Error(data?.error || 'O servidor retornou HTTP ' + response.status + '.');
+  if (!response.ok) {
+    const error = new Error(data?.error || 'O servidor retornou HTTP ' + response.status + '.');
+    error.status = response.status;
+    error.code = data?.code;
+    error.hostKey = data?.host_key;
+    throw error;
+  }
   return data;
 }
 
@@ -1430,15 +1436,17 @@ guidePlatform.addEventListener('change', renderConfigurationGuide);
 const sshDialog = byId('ssh-dialog');
 const sshForm = byId('ssh-form');
 const sshPassword = byId('ssh-password');
+const sshConnect = byId('ssh-connect');
+const sshForgetKey = byId('ssh-forget-key');
 const sshTest = byId('ssh-test');
 const sshCollect = byId('ssh-collect');
 let sshView = null;
 
 function sshSettings() {
-  const { host, port, username, platform, fingerprint, auth } = sshForm.elements;
+  const { host, port, username, platform, auth } = sshForm.elements;
   return {
     host: host.value.trim(), port: port.valueAsNumber, username: username.value.trim(),
-    platform: platform.value, fingerprint: fingerprint.value.trim(), auth: auth.value
+    platform: platform.value, auth: auth.value
   };
 }
 
@@ -1459,12 +1467,17 @@ function updateSshControls() {
   const fieldsDisabled = !ready || busy;
   const canOperate = !fieldsDisabled && !changed;
   const generic = connection?.platform === 'generic';
-  const passwordAuth = ready && !changed && connection?.auth === 'password';
+  const passwordAuth = sshForm.elements.auth.value === 'password';
+  const fingerprint = connection?.fingerprint;
   byId('ssh-fields').disabled = fieldsDisabled;
+  sshConnect.disabled = fieldsDisabled || !window.routerTerminal?.open;
   byId('ssh-save').disabled = fieldsDisabled || !changed;
   byId('ssh-password-label').hidden = !passwordAuth;
-  sshPassword.disabled = !canOperate;
+  sshPassword.disabled = fieldsDisabled || !passwordAuth;
   if (!passwordAuth) sshPassword.value = '';
+  byId('ssh-trust').hidden = !fingerprint || changed;
+  byId('ssh-trusted-fingerprint').textContent = fingerprint || '';
+  sshForgetKey.disabled = fieldsDisabled || changed || !fingerprint;
   sshTest.disabled = !canOperate;
   sshCollect.hidden = generic;
   sshCollect.disabled = !canOperate || generic;
@@ -1475,12 +1488,12 @@ function updateSshControls() {
   if (!ready) hint.textContent = '';
   else if (changed) {
     hint.textContent = sshForm.elements.platform.value === 'generic'
-      ? 'Salve os dados da conexão para testar e abrir o console.'
+      ? 'Salve os dados da conexão para testar.'
       : 'Salve os dados da conexão para testar ou ler a configuração.';
   } else if (passwordAuth) {
     hint.textContent = generic
-      ? 'Informe a senha a cada teste. Ela é descartada após o envio.'
-      : 'Informe a senha a cada teste ou leitura. Ela é descartada após o envio.';
+      ? 'Para testar, preencha a senha no campo acima.'
+      : 'Para testar ou coletar, preencha a senha no campo acima.';
   } else hint.textContent = 'A conexão usa a chave SSH disponível no computador que executa a plataforma.';
 }
 
@@ -1535,8 +1548,9 @@ async function openSsh(node, { fromInventory = false, mode = 'settings' } = {}) 
   sshForm.reset();
   sshPassword.value = '';
   byId('ssh-device').textContent = node.name;
+  byId('ssh-trust').open = false;
   showSshSnapshot(null, '');
-  const view = { id: node.id, connection: null, ready: false, busy: false, fromInventory };
+  const view = { id: node.id, name: node.name, connection: null, ready: false, busy: false, fromInventory };
   let hasSnapshot = false;
   sshView = view;
   sshDialog.showModal();
@@ -1589,11 +1603,42 @@ async function saveSsh(event) {
   event.preventDefault();
   if (!sshView?.ready || sshView.busy) return;
   const settings = sshSettings();
-  sshPassword.value = '';
+  const connecting = event.submitter === sshConnect;
+  const password = connecting && settings.auth === 'password' ? sshPassword.value : undefined;
+  if (connecting) {
+    if (!window.routerTerminal?.open) {
+      showSshError('O console SSH está indisponível.');
+      return;
+    }
+    if (settings.auth === 'password' && !password) {
+      showSshError('Informe a senha SSH.');
+      sshPassword.focus();
+      return;
+    }
+    sshPassword.value = '';
+  }
   await runSshRequest('Salvando conexão…', async view => {
     const data = await api('/api/device/ssh', 'PUT', { node_id: view.id, ...settings });
-    if (sshView === view && sshDialog.open) applySshState(view, data);
-    return 'Conexão salva.';
+    if (sshView !== view || !sshDialog.open) return;
+    applySshState(view, data);
+    if (!connecting) return 'Conexão salva.';
+    view.fromInventory = false;
+    sshDialog.close();
+    window.routerTerminal.open(view.id, view.name, { password, connect: true });
+  });
+}
+
+async function forgetSshKey() {
+  const view = sshView;
+  if (!view?.ready || view.busy || !view.connection?.fingerprint || sshSettingsChanged(view.connection)) return;
+  if (!confirm('Esquecer a chave confiável deste equipamento? Na próxima conexão, confira e aceite a chave novamente.')) return;
+  await runSshRequest('Esquecendo a chave…', async () => {
+    const data = await api('/api/device/ssh/forget-key', 'POST', { node_id: view.id });
+    if (sshView !== view || !sshDialog.open) return;
+    applySshState(view, data);
+    byId('ssh-trust').open = false;
+    sshConnect.focus();
+    return 'Chave esquecida. Confira a chave na próxima conexão.';
   });
 }
 
@@ -1612,7 +1657,18 @@ async function operateSsh(action) {
   await runSshRequest(collecting ? 'Lendo configuração…' : 'Testando conexão…', async () => {
     const body = { node_id: view.id };
     if (view.connection.auth === 'password') body.password = password;
-    const result = await api('/api/device/ssh/' + action, 'POST', body);
+    const path = '/api/device/ssh/' + action;
+    let result;
+    try {
+      result = await api(path, 'POST', body);
+    } catch (error) {
+      if (error.status !== 409 || !error.hostKey || !window.confirmRouterHostKey) throw error;
+      if (sshView !== view || !sshDialog.open) return;
+      const trusted = await window.confirmRouterHostKey(error, view.id);
+      if (!trusted || sshView !== view || !sshDialog.open) return;
+      view.connection.fingerprint = error.hostKey.fingerprint;
+      result = await api(path, 'POST', body);
+    }
     if (sshView !== view || !sshDialog.open) return;
     if (!collecting) return result.message || 'Conexão SSH confirmada.';
     applySshState(view, result);
@@ -1660,6 +1716,7 @@ document.addEventListener('router-configuration-view', ({ detail }) => {
   }
 });
 sshForm.addEventListener('submit', saveSsh);
+sshForgetKey.addEventListener('click', forgetSshKey);
 sshForm.addEventListener('input', () => {
   byId('ssh-status').textContent = '';
   showSshError();

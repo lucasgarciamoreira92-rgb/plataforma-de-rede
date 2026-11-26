@@ -7,7 +7,7 @@ import secrets
 import threading
 from time import monotonic, sleep
 
-from router_ssh import RouterSSHError, open_terminal
+from router_ssh import RouterHostKeyUnknown, RouterSSHError, open_terminal
 
 
 MAX_INPUT = 32 * 1024
@@ -172,8 +172,12 @@ class RouterTerminalStore:
 
         try:
             channel = open_terminal(**settings, cols=cols, rows=rows)
-        except BaseException:
-            release()
+        except BaseException as error:
+            try:
+                if isinstance(error, RouterHostKeyUnknown):
+                    error.confirmation = self.connections.offer_host_key(node_id, error)
+            finally:
+                release()
             raise
         session = TerminalSession(channel, release)
         token = secrets.token_urlsafe(32)

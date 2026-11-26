@@ -13,12 +13,16 @@ from time import monotonic
 from device_config import write_json_atomic
 from router_changes import apply_change, change_options, change_state_digest, plan_change
 from router_snapshot import build_snapshot
-from router_ssh import COLLECTION_PLATFORMS, SUPPORTED_PLATFORMS, RouterSSHError, collect_config, normalize_fingerprint, test_connection
+from router_ssh import (
+    COLLECTION_PLATFORMS, SUPPORTED_PLATFORMS, RouterHostKeyUnknown, RouterSSHError,
+    collect_config, normalize_fingerprint, test_connection,
+)
 
 
 DNS_LABEL = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?")
 PREVIEW_LIFETIME = 300
 MAX_PREVIEWS = 128
+HOST_KEY_LIFETIME = 180
 
 
 class RouterConnectionError(ValueError):
@@ -62,10 +66,14 @@ def normalize_connection(request):
     if not isinstance(platform, str) or platform not in SUPPORTED_PLATFORMS:
         raise RouterConnectionError("Selecione a plataforma do equipamento.")
 
-    try:
-        fingerprint = normalize_fingerprint(request.get("fingerprint"))
-    except RouterSSHError as error:
-        raise RouterConnectionError(str(error)) from error
+    fingerprint = request.get("fingerprint")
+    if fingerprint in (None, ""):
+        fingerprint = None
+    else:
+        try:
+            fingerprint = normalize_fingerprint(fingerprint)
+        except RouterSSHError as error:
+            raise RouterConnectionError(str(error)) from error
 
     auth = request.get("auth")
     if auth not in ("password", "key"):
@@ -84,6 +92,7 @@ class RouterConnectionStore:
         self.lock = threading.Lock()
         self.active = {}
         self.previews = {}
+        self.host_key_offers = {}
         self.status_cache = {}
 
     def _require_device(self, node_id):
@@ -160,16 +169,81 @@ class RouterConnectionStore:
         with self.lock:
             self._require_device(node_id)
             record = self._load(node_id)
+            previous = record["connection"]
+            if previous and (previous["host"], previous["port"]) == (connection["host"], connection["port"]):
+                pinned = previous["fingerprint"]
+                if pinned and connection["fingerprint"] not in (None, pinned):
+                    raise RouterConnectionConflict("Redefina a chave de confiança antes de usar uma chave diferente.")
+                connection["fingerprint"] = pinned or connection["fingerprint"]
             if connection != record["connection"]:
                 if node_id in self.active:
                     raise RouterConnectionConflict("Aguarde a operação SSH em andamento antes de editar a conexão.")
                 record = {"connection": connection, "snapshot": None, "revision": uuid.uuid4().hex}
                 self._store(node_id, record)
+                self.host_key_offers.pop(node_id, None)
+            return self._view(record)
+
+    def offer_host_key(self, node_id, error):
+        """Bind a key observed during the reserved connection to its current settings."""
+        with self.lock:
+            self._require_device(node_id)
+            record = self._load(node_id)
+            connection = record["connection"]
+            if not connection or connection["fingerprint"] is not None:
+                raise RouterConnectionConflict("A confiança da conexão mudou. Conecte novamente.")
+            now = monotonic()
+            self.host_key_offers = {key: offer for key, offer in self.host_key_offers.items() if offer["until"] > now}
+            if node_id not in self.host_key_offers and len(self.host_key_offers) >= MAX_PREVIEWS:
+                self.host_key_offers.pop(next(iter(self.host_key_offers)))
+            token = secrets.token_urlsafe(24)
+            self.host_key_offers[node_id] = {"token": token, "revision": record["revision"],
+                                              "fingerprint": error.fingerprint, "until": now + HOST_KEY_LIFETIME}
+            return {"token": token, "algorithm": error.algorithm, "fingerprint": error.fingerprint,
+                    "host": connection["host"], "port": connection["port"]}
+
+    def trust_host_key(self, node_id, token):
+        if not isinstance(token, str) or len(token) != 32 or not token.isascii():
+            raise RouterConnectionError("Confirme a chave mostrada pelo equipamento.")
+        with self.lock:
+            self._require_device(node_id)
+            record = self._load(node_id)
+            offer = self.host_key_offers.get(node_id)
+            connection = record["connection"]
+            if (not connection or connection["fingerprint"] is not None or not offer
+                    or offer["until"] <= monotonic() or offer["revision"] != record["revision"]
+                    or not secrets.compare_digest(offer["token"], token)):
+                raise RouterConnectionConflict("A confirmação expirou ou a conexão mudou. Conecte novamente.")
+            if node_id in self.active:
+                raise RouterConnectionConflict("Aguarde a operação SSH em andamento antes de confirmar a chave.")
+            record = {"connection": {**connection, "fingerprint": offer["fingerprint"]},
+                      "snapshot": None, "revision": uuid.uuid4().hex}
+            self._store(node_id, record)
+            self.host_key_offers.pop(node_id, None)
+            return self._view(record)
+
+    def forget_host_key(self, node_id):
+        with self.lock:
+            self._require_device(node_id)
+            record = self._load(node_id)
+            connection = record["connection"]
+            if connection is None:
+                raise RouterConnectionMissing("Salve os dados da conexão SSH primeiro.")
+            if node_id in self.active:
+                raise RouterConnectionConflict("Encerre a sessão SSH antes de redefinir a chave.")
+            if connection["fingerprint"] is not None:
+                record = {"connection": {**connection, "fingerprint": None},
+                          "snapshot": None, "revision": uuid.uuid4().hex}
+                self._store(node_id, record)
+            self.host_key_offers.pop(node_id, None)
             return self._view(record)
 
     def _store(self, node_id, record):
         write_json_atomic(self._path(node_id), record)
         self.status_cache.pop(node_id, None)
+
+    @staticmethod
+    def _target(connection):
+        return connection["fingerprint"] or (connection["host"], connection["port"])
 
     def _operation_settings(self, node_id, connection, password):
         if connection is None:
@@ -179,7 +253,7 @@ class RouterConnectionStore:
                 raise RouterConnectionError("Informe a senha SSH para esta operação.")
         else:
             password = None
-        target = connection["fingerprint"]
+        target = self._target(connection)
         if node_id in self.active or target in self.active.values() or len(self.active) >= 4:
             raise RouterConnectionConflict("Já há uma operação SSH em andamento. Aguarde e tente novamente.")
         settings = {key: value for key, value in connection.items() if key != "auth"}
@@ -198,7 +272,7 @@ class RouterConnectionStore:
             self._require_device(node_id)
             connection = self._load(node_id)["connection"]
             settings = self._operation_settings(node_id, connection, password)
-            self.active[node_id] = settings["fingerprint"]
+            self.active[node_id] = self._target(settings)
             return settings
 
     def release_terminal(self, node_id):
@@ -225,13 +299,16 @@ class RouterConnectionStore:
             self._require_device(node_id)
             record = self._load(node_id)
             settings = self._operation_settings(node_id, record["connection"], password)
-            self.active[node_id] = settings["fingerprint"]
+            self.active[node_id] = self._target(settings)
         try:
             if collect:
                 self._record_snapshot(node_id, record, collect_config(**settings))
                 return self._view(record)
             test_connection(**settings)
             return {"message": "Conexão SSH autenticada."}
+        except RouterHostKeyUnknown as error:
+            error.confirmation = self.offer_host_key(node_id, error)
+            raise
         finally:
             with self.lock:
                 self.active.pop(node_id)
@@ -291,7 +368,7 @@ class RouterConnectionStore:
                 raise RouterConnectionConflict("A prévia expirou ou a conexão mudou. Revise a alteração novamente.")
             settings = self._operation_settings(node_id, record["connection"], password)
             self.previews.pop(token)
-            self.active[node_id] = settings["fingerprint"]
+            self.active[node_id] = self._target(settings)
         try:
             updated = apply_change(**settings, plan=preview["plan"])
             try:

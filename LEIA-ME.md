@@ -31,15 +31,21 @@ vez que usar SSH, instale a dependência pelo comando indicado abaixo.
 
 ## Conexão SSH e leitura da configuração
 
-Cadastre o equipamento pelo **Inventário** e abra **Conexão SSH** na ficha. Informe o IP de
-gerência ou DNS, a porta, o usuário, a plataforma e a impressão digital `SHA256:…` da
-chave de host SSH. Confirme a impressão digital por uma fonte confiável, como o console
-do equipamento ou a equipe responsável. A plataforma confere a chave antes de autenticar.
+Cadastre o equipamento pelo **Inventário** e abra **Conexão SSH** na ficha. Informe o
+IP de gerência ou DNS, a porta, o usuário e a plataforma. Digite a senha no campo
+**Senha SSH** e clique em **Conectar** para abrir o console. Com **Chave SSH local**,
+a plataforma usa o agente SSH ou as chaves padrão do usuário do computador.
 
-Use uma conta com permissões para as operações que pretende fazer. Escolha **Senha** para informar a senha a
-cada operação ou **Chave SSH local** para usar o agente SSH ou as chaves padrão do usuário
-que roda a plataforma. Salve, clique em **Testar conexão** para conferir a autenticação e
-em **Ler configuração** para consultar, visualizar e resumir a configuração disponível.
+No primeiro acesso, a plataforma mostra a chave recebida do equipamento antes de
+autenticar. Se você reconhece a chave, clique em **Confiar e continuar**. A impressão
+digital aparece na confirmação para que você possa compará-la com uma fonte confiável.
+Nos acessos seguintes, a plataforma confere a chave registrada. Se o equipamento
+trocar de chave, confirme a troca com o responsável antes de redefinir a confiança
+na ficha.
+
+Use uma conta com permissões para as operações que pretende fazer. **Testar conexão**
+confere a autenticação e **Ler configuração** consulta e resume a configuração
+disponível. A senha é usada apenas durante a operação.
 O computador que roda a plataforma precisa alcançar a rede de gerência do equipamento.
 
 A coleta oferece perfis para MikroTik RouterOS, Huawei VRP e Huawei OLT. Ela preserva a
@@ -84,7 +90,7 @@ comandos de conferência, aplicação e salvamento do próprio sistema operacion
 de rede. **Configuração coletada** abre a última leitura que a plataforma salvou.
 Para atualizar essa leitura depois de editar, encerre a sessão e use **Ler configuração**.
 
-O console valida a mesma impressão digital SHA256 cadastrada na ficha. A sessão
+O console valida a chave confiada no primeiro acesso. A sessão
 fica em memória e encerra ao desconectar ou quando o navegador para de responder.
 O emulador inclui [xterm.js 6.0.0](https://github.com/xtermjs/xterm.js/releases/tag/6.0.0),
 com licença em `static/vendor/xterm.LICENSE`.

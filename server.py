@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, urlsplit
 from device_config import DeviceConfigConflict, DeviceConfigError, DeviceConfigNotFound, DeviceConfigStore, write_json_atomic
 from router_changes import RouterChangeError
 from router_connections import RouterConnectionConflict, RouterConnectionError, RouterConnectionMissing, RouterConnectionStore
-from router_ssh import RouterSSHError
+from router_ssh import RouterHostKeyUnknown, RouterSSHError
 from router_terminal import RouterTerminalStore, TerminalNotFound, TerminalRequestError
 from zabbix_source import ZabbixError, ZabbixSource, check_result, pending_diagnostics
 
@@ -30,6 +30,7 @@ STATIC_FILES = {
     "/index.html": ("index.html", "text/html"),
     "/styles.css": ("styles.css", "text/css"),
     "/app.js": ("app.js", "text/javascript"),
+    "/router-host-key.js": ("router-host-key.js", "text/javascript"),
     "/device-config.js": ("device-config.js", "text/javascript"),
     "/device-config.css": ("device-config.css", "text/css"),
     "/router-change.js": ("router-change.js", "text/javascript"),
@@ -415,6 +416,10 @@ class MapHandler(BaseHTTPRequestHandler):
             node_id = identifier(body.get("node_id"), "Equipamento")
             if operation == "save":
                 self.json(store.save(node_id, body))
+            elif operation == "trust":
+                self.json(store.trust_host_key(node_id, body.get("token")))
+            elif operation == "forget-key":
+                self.json(store.forget_host_key(node_id))
             elif operation == "preview":
                 self.json(store.preview(node_id, body))
             elif operation == "apply":
@@ -428,10 +433,18 @@ class MapHandler(BaseHTTPRequestHandler):
         except (LayoutError, RouterConnectionError, RouterChangeError) as error:
             self.error(str(error), 400)
         except RouterSSHError as error:
-            status = {"dependency_missing": 503, "stale_config": 409, "unsupported_platform": 422}.get(error.code, 502)
-            self.json({"error": str(error), "code": error.code}, status)
+            self.ssh_error(error)
         except OSError:
             self.error("Não foi possível ler ou gravar os dados locais de SSH.", 500)
+
+    def ssh_error(self, error):
+        response = {"error": str(error), "code": error.code}
+        if isinstance(error, RouterHostKeyUnknown) and getattr(error, "confirmation", None):
+            response["host_key"] = error.confirmation
+            self.json(response, 409)
+            return
+        status = {"dependency_missing": 503, "stale_config": 409, "unsupported_platform": 422}.get(error.code, 502)
+        self.json(response, status)
 
     def terminal_operation(self, operation, query=""):
         if not self.same_origin():
@@ -481,7 +494,7 @@ class MapHandler(BaseHTTPRequestHandler):
         except (LayoutError, RouterConnectionError, TerminalRequestError) as error:
             self.error(str(error), 400)
         except RouterSSHError as error:
-            self.json({"error": str(error), "code": error.code}, 503 if error.code == "dependency_missing" else 502)
+            self.ssh_error(error)
         except ConnectionError:
             return
         except OSError:
@@ -568,6 +581,10 @@ class MapHandler(BaseHTTPRequestHandler):
             self.router_operation("test")
         elif route == f"{SSH_ROUTE}/collect":
             self.router_operation("collect")
+        elif route == f"{SSH_ROUTE}/trust":
+            self.router_operation("trust")
+        elif route == f"{SSH_ROUTE}/forget-key":
+            self.router_operation("forget-key")
         elif route == f"{CHANGE_ROUTE}/preview":
             self.router_operation("preview")
         elif route == f"{CHANGE_ROUTE}/apply":

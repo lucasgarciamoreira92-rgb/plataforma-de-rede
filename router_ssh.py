@@ -45,6 +45,15 @@ class RouterSSHError(Exception):
         self.code = code
 
 
+class RouterHostKeyUnknown(RouterSSHError):
+    """An SSH host key that requires confirmation before authentication."""
+
+    def __init__(self, fingerprint, algorithm):
+        super().__init__("host_key_untrusted", "Confirme a chave SSH do equipamento antes de conectar.")
+        self.fingerprint = fingerprint
+        self.algorithm = algorithm
+
+
 def normalize_fingerprint(value):
     if isinstance(value, str):
         match = re.fullmatch(r"SHA256:([A-Za-z0-9+/]{43})=?", value.strip())
@@ -85,7 +94,7 @@ def _expired():
 @contextmanager
 def _connected(host, port, username, platform, fingerprint, password, *, keep_open=False):
     _check_settings(host, port, username, platform, password)
-    expected = normalize_fingerprint(fingerprint)
+    expected = None if fingerprint is None else normalize_fingerprint(fingerprint)
     try:
         import paramiko
     except ImportError:
@@ -98,8 +107,10 @@ def _connected(host, port, username, platform, fingerprint, password, *, keep_op
         def missing_host_key(self, client, hostname, key):
             digest = hashlib.sha256(key.asbytes()).digest()
             received = "SHA256:" + base64.b64encode(digest).decode("ascii").rstrip("=")
+            if expected is None:
+                raise RouterHostKeyUnknown(received, key.get_name())
             if not hmac.compare_digest(expected, received):
-                raise RouterSSHError("host_key_mismatch", "A chave SSH do equipamento diverge da impressão digital cadastrada.")
+                raise RouterSSHError("host_key_mismatch", "A chave SSH do equipamento mudou. Confirme a troca antes de redefinir a chave na ficha.")
 
     # Keep this client’s known-host lists empty so every connection checks the saved pin.
     client = paramiko.SSHClient()
@@ -231,7 +242,7 @@ class SSHTerminal:
         self.close()
 
 
-def open_terminal(*, host, port, username, platform, fingerprint, password=None, cols, rows):
+def open_terminal(*, host, port, username, platform, fingerprint=None, password=None, cols, rows):
     """Authenticate, start a native xterm shell and transfer ownership to its caller."""
     _terminal_size(cols, rows)
     with _connected(host, port, username, platform, fingerprint, password, keep_open=True) as (client, _):
@@ -352,13 +363,13 @@ def _huawei_config(client, platform, deadline):
     return text
 
 
-def test_connection(*, host, port, username, platform, fingerprint, password=None):
+def test_connection(*, host, port, username, platform, fingerprint=None, password=None):
     """Verify the pinned host and credentials without opening a CLI channel."""
     with _connected(host, port, username, platform, fingerprint, password):
         pass
 
 
-def collect_config(*, host, port, username, platform, fingerprint, password=None):
+def collect_config(*, host, port, username, platform, fingerprint=None, password=None):
     """Return the raw running configuration from the platform’s fixed read command."""
     if platform not in COLLECTION_PLATFORMS:
         raise RouterSSHError("unsupported_platform", "Use o Console SSH para consultar a configuração deste equipamento.")

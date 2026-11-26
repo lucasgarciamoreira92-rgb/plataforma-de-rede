@@ -13,6 +13,7 @@
   <link rel="stylesheet" href="/router-terminal.css">
   <script defer src="/device-config.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/router-host-key.js"></script>
   <script defer src="/router-change.js"></script>
   <script defer src="/xterm.js"></script>
   <script defer src="/router-terminal.js"></script>
@@ -245,11 +246,10 @@
         <label>Usuário SSH<input name="username" required maxlength="128" spellcheck="false"></label>
         <label>Plataforma
           <select name="platform" required>
-            <option value="">Selecione</option>
+            <option value="generic">Outros fabricantes (console SSH)</option>
             <option value="routeros">MikroTik RouterOS</option>
             <option value="vrp">Huawei VRP</option>
             <option value="huawei-olt">Huawei OLT</option>
-            <option value="generic">Outros fabricantes (console SSH)</option>
           </select>
         </label>
         <label>Método de autenticação
@@ -258,28 +258,32 @@
             <option value="key">Chave SSH local</option>
           </select>
         </label>
-        <label class="ssh-fingerprint">Impressão digital da chave do equipamento
-          <input name="fingerprint" required maxlength="52" spellcheck="false" placeholder="SHA256:…" aria-describedby="ssh-fingerprint-help">
-          <span id="ssh-fingerprint-help" class="subtle">Confirme a impressão digital SHA256 por um canal confiável, como o console do equipamento.</span>
+        <label id="ssh-password-label">Senha SSH
+          <input type="password" id="ssh-password" maxlength="1024" autocomplete="new-password" aria-describedby="ssh-password-hint">
+          <span class="subtle" id="ssh-password-hint">A senha é usada uma vez e não é salva.</span>
         </label>
       </fieldset>
       <div class="ssh-save">
-        <p class="subtle">As permissões da conta no equipamento definem o que você pode executar no console.</p>
-        <button type="submit" class="secondary" id="ssh-save">Salvar conexão</button>
+        <div class="ssh-actions">
+          <button type="submit" class="primary" id="ssh-connect">Conectar</button>
+          <button type="submit" class="secondary" id="ssh-save">Salvar conexão</button>
+        </div>
+        <p role="status" class="subtle" id="ssh-status"></p>
+        <p role="alert" class="diagnostics-error" id="ssh-error" hidden></p>
       </div>
     </form>
+    <details class="ssh-trust" id="ssh-trust" hidden>
+      <summary>Chave confiável</summary>
+      <p class="subtle" id="ssh-trusted-fingerprint"></p>
+      <button type="button" class="secondary" id="ssh-forget-key">Esquecer chave</button>
+    </details>
     <section class="ssh-operation" aria-labelledby="ssh-operation-title">
       <h3 id="ssh-operation-title" tabindex="-1">Leitura da configuração</h3>
       <p class="subtle" id="ssh-operation-hint"></p>
-      <label id="ssh-password-label" hidden>Senha SSH
-        <input type="password" id="ssh-password" maxlength="1024" autocomplete="new-password" aria-describedby="ssh-operation-hint">
-      </label>
       <div class="ssh-actions">
         <button type="button" id="ssh-test" class="secondary" disabled>Testar conexão</button>
         <button type="button" id="ssh-collect" class="primary" disabled>Ler configuração</button>
       </div>
-      <p role="status" class="subtle" id="ssh-status"></p>
-      <p role="alert" class="diagnostics-error" id="ssh-error" hidden></p>
     </section>
     <section class="ssh-snapshot" id="ssh-snapshot" aria-labelledby="ssh-snapshot-title">
       <h3 id="ssh-snapshot-title" tabindex="-1">Última coleta</h3>

@@ -10,7 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from router_connections import RouterConnectionStore
-from router_ssh import RouterSSHError
+from router_ssh import RouterHostKeyUnknown, RouterSSHError
 from server import LayoutStore, LocalServer, NetworkMap, TERMINAL_ROUTE
 
 
@@ -24,6 +24,7 @@ CURRENT_CONFIG = """# 2026-11-26 by RouterOS 7.18
 """
 NEW_IP = "198.51.100.1/24"
 UPDATED_CONFIG = CURRENT_CONFIG + f'/ip address add address={NEW_IP} interface=ether1\n'
+HOST_FINGERPRINT = "SHA256:" + "A" * 43
 
 
 def device(node_id, x):
@@ -252,6 +253,87 @@ class NetworkManagerTest(unittest.TestCase):
         _, topology = self.request("/api/topology")
         self.assertEqual(topology["nodes"][0]["ssh_platform"], "generic")
         self.open_terminal(SimulatedTerminal(), platform="generic")
+
+    @staticmethod
+    def connection_settings(node_id="first", port=22):
+        return {"node_id": node_id, "host": "192.0.2.10", "port": port, "username": "test",
+                "platform": "routeros", "auth": "password"}
+
+    def test_first_console_connection_claims_observed_host_key_only_after_confirmation(self):
+        settings_route = "/api/device/ssh"
+        trust_route = settings_route + "/trust"
+        settings = self.connection_settings()
+        status, stored = self.request(settings_route, "PUT", {**settings, "password": "login-only"})
+        self.assertEqual(status, 200)
+        self.assertIsNone(stored["connection"]["fingerprint"])
+        self.assertNotIn("password", stored["connection"])
+
+        terminal = SimulatedTerminal(b"Fixture> ")
+        open_request = {"node_id": "first", "cols": 100, "rows": 34, "password": "login-only"}
+
+        def ssh_transport(**kwargs):
+            if kwargs["fingerprint"] is None:
+                raise RouterHostKeyUnknown(HOST_FINGERPRINT, "ssh-ed25519")
+            self.assertEqual(kwargs["fingerprint"], HOST_FINGERPRINT)
+            return terminal
+
+        with patch("router_terminal.open_terminal", side_effect=ssh_transport):
+            status, response = self.request(TERMINAL_ROUTE + "/open", "POST", open_request)
+            self.assertEqual((status, response["code"]), (409, "host_key_untrusted"))
+            offer = response["host_key"]
+            self.assertEqual(offer["fingerprint"], HOST_FINGERPRINT)
+            self.assertEqual(offer["algorithm"], "ssh-ed25519")
+            _, before = self.request(settings_route + "?node_id=first")
+            self.assertIsNone(before["connection"]["fingerprint"])
+            trust = {"node_id": "first", "token": offer["token"]}
+            self.assertEqual(self.request(trust_route, "POST", {**trust, "node_id": "second"})[0], 409)
+            self.assertEqual(self.request(trust_route, "POST", {**trust, "token": "z" * 32})[0], 409)
+            self.assertEqual(self.request(trust_route, "POST", trust, "http://other.invalid")[0], 403)
+            status, accepted = self.request(trust_route, "POST", trust)
+            self.assertEqual(status, 200)
+            self.assertEqual(accepted["connection"]["fingerprint"], HOST_FINGERPRINT)
+            self.assertEqual(self.request(trust_route, "POST", trust)[0], 409)
+            status, session = self.request(TERMINAL_ROUTE + "/open", "POST", open_request)
+            self.assertEqual(status, 201)
+            self.assertEqual(self.request(TERMINAL_ROUTE + "/close", "POST", session)[0], 200)
+
+        status, updated = self.request(settings_route, "PUT", {**settings, "username": "other"})
+        self.assertEqual(status, 200)
+        self.assertEqual(updated["connection"]["fingerprint"], HOST_FINGERPRINT)
+        with patch("router_terminal.open_terminal", side_effect=RouterSSHError("host_key_mismatch", "Chave divergente.")):
+            status, problem = self.request(TERMINAL_ROUTE + "/open", "POST", open_request)
+        self.assertEqual((status, problem["code"]), (502, "host_key_mismatch"))
+        self.assertNotIn("host_key", problem)
+        cached = next(self.ssh_directory.glob("*.json")).read_text(encoding="utf-8")
+        self.assertNotIn("login-only", cached)
+        self.assertNotIn(offer["token"], cached)
+        status, cleared = self.request(settings_route + "/forget-key", "POST", {"node_id": "first"})
+        self.assertEqual(status, 200)
+        self.assertIsNone(cleared["connection"]["fingerprint"])
+
+    def test_test_and_collect_share_the_key_confirmation_flow(self):
+        route = "/api/device/ssh"
+        self.assertEqual(self.request(route, "PUT", self.connection_settings())[0], 200)
+        auth = {"node_id": "first", "password": "login-only"}
+        with patch("router_connections.test_connection", side_effect=RouterHostKeyUnknown(HOST_FINGERPRINT, "ssh-rsa")):
+            status, response = self.request(route + "/test", "POST", auth)
+        self.assertEqual(status, 409)
+        stale_token = response["host_key"]["token"]
+        self.assertEqual(self.request(route, "PUT", self.connection_settings(port=2200))[0], 200)
+        self.assertEqual(self.request(route + "/trust", "POST", {"node_id": "first", "token": stale_token})[0], 409)
+
+        with patch("router_connections.collect_config",
+                   side_effect=[RouterHostKeyUnknown(HOST_FINGERPRINT, "ssh-rsa"), CURRENT_CONFIG]) as collect:
+            status, response = self.request(route + "/collect", "POST", auth)
+            self.assertEqual(status, 409)
+            offer = response["host_key"]
+            self.assertEqual(offer["port"], 2200)
+            self.assertEqual(self.request(route + "/trust", "POST", {"node_id": "first", "token": offer["token"]})[0], 200)
+            status, collected = self.request(route + "/collect", "POST", auth)
+        self.assertEqual(status, 200)
+        self.assertIsNotNone(collected["snapshot"])
+        self.assertIsNone(collect.call_args_list[0].kwargs["fingerprint"])
+        self.assertEqual(collect.call_args_list[1].kwargs["fingerprint"], HOST_FINGERPRINT)
 
 
 if __name__ == "__main__":

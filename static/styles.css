@@ -526,13 +526,14 @@ dialog::backdrop { background: #101e34a0; }
 .ssh-dialog .dialog-close { flex: none; }
 #ssh-device { margin-top: 4px; overflow-wrap: anywhere; }
 .ssh-fields { border: 0; margin: 0; min-width: 0; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
-.ssh-fingerprint { grid-column: 1 / -1; }
-.ssh-fingerprint span { font-weight: 400; }
-.ssh-save, .ssh-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
-.ssh-save { justify-content: space-between; padding: 0 17px 14px; }
+#ssh-password-hint { font-weight: 400; }
+.ssh-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.ssh-save { padding: 0 17px 14px; }
+.ssh-save p:not(:empty) { margin-top: 8px; }
+.ssh-trust { margin: 0 17px 14px; padding: 9px 11px; border: 1px solid var(--border); border-radius: 6px; font-size: .875rem; }
+.ssh-trust summary { cursor: pointer; font-weight: 650; }
+.ssh-trust p { margin: 8px 0; overflow-wrap: anywhere; }
 .ssh-operation, .ssh-snapshot { border-top: 1px solid var(--border); padding: 14px 17px; display: grid; gap: 9px; }
-.ssh-operation label { display: grid; gap: 4px; max-width: 350px; font-size: .875rem; font-weight: 650; }
-.ssh-operation input { width: 100%; min-height: 39px; padding: 7px 8px; border: 1px solid var(--border); border-radius: 6px; background: #f8fbff; color: var(--ink); }
 #ssh-operation-hint:empty { display: none; }
 #ssh-summary { margin: 0; padding-left: 20px; }
 #ssh-config { min-width: 0; max-height: 310px; margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: #f8fbff; font-size: .875rem; line-height: 1.5; tab-size: 2; }
