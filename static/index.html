@@ -4,12 +4,18 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <meta name="description" content="Topologia e disponibilidade dos equipamentos da rede.">
+  <meta name="description" content="Inventário, acesso SSH, configurações e topologia dos equipamentos da rede.">
   <title>Gerência de rede</title>
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/device-config.css">
+  <link rel="stylesheet" href="/router-change.css">
+  <link rel="stylesheet" href="/xterm.css">
+  <link rel="stylesheet" href="/router-terminal.css">
   <script defer src="/device-config.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/router-change.js"></script>
+  <script defer src="/xterm.js"></script>
+  <script defer src="/router-terminal.js"></script>
 </head>
 <body>
   <a class="skip" href="#principal">Ir ao conteúdo</a>
@@ -20,8 +26,8 @@
         <span>Gerência de rede</span>
       </div>
       <nav class="view-nav" aria-label="Navegação principal">
-        <a href="#mapa" id="nav-mapa" aria-current="page">Mapa</a>
-        <a href="#inventario" id="nav-inventario">Inventário</a>
+        <a href="#inventario" id="nav-inventario" aria-current="page">Inventário</a>
+        <a href="#mapa" id="nav-mapa">Mapa</a>
       </nav>
       <span class="source" id="source" hidden></span>
     </div>
@@ -29,8 +35,8 @@
   <main class="shell" id="principal">
     <header class="page-heading">
       <div>
-        <h1 id="page-title">Mapa de rede</h1>
-        <p id="updated" class="subtle" role="status">Carregando a topologia…</p>
+        <h1 id="page-title">Inventário</h1>
+        <p id="updated" class="subtle" role="status">Carregando equipamentos…</p>
       </div>
       <div class="heading-actions">
         <label class="map-picker" id="map-picker" hidden>
@@ -38,15 +44,31 @@
           <select id="map-selector" disabled><option>Carregando mapas…</option></select>
         </label>
         <button type="button" class="secondary" id="verify-zabbix" aria-haspopup="dialog" hidden>Verificar Zabbix</button>
-        <button type="button" class="primary" id="refresh" disabled>
+        <button type="button" class="secondary" id="refresh" disabled>
           <span class="icon-refresh" aria-hidden="true">↻</span> Atualizar
         </button>
+        <button type="button" class="primary" id="inventory-add" aria-haspopup="dialog" hidden>Cadastrar equipamento</button>
       </div>
     </header>
 
     <div class="surface-note" id="error" role="alert" hidden></div>
 
-    <div class="overview" role="group" aria-label="Filtrar equipamentos por estado">
+    <div class="overview manager-overview" id="manager-overview" role="group" aria-label="Filtrar equipamentos por configuração SSH" hidden>
+      <button type="button" class="stat" data-ssh-filter="all" aria-pressed="true">
+        <span class="stat-label">Equipamentos</span><strong id="ssh-count-all">—</strong>
+      </button>
+      <button type="button" class="stat" data-ssh-filter="missing" aria-pressed="false">
+        <span class="stat-label">Sem SSH</span><strong id="ssh-count-missing">—</strong>
+      </button>
+      <button type="button" class="stat" data-ssh-filter="configured" aria-pressed="false">
+        <span class="stat-label">SSH sem coleta</span><strong id="ssh-count-configured">—</strong>
+      </button>
+      <button type="button" class="stat" data-ssh-filter="collected" aria-pressed="false">
+        <span class="stat-label">Com coleta</span><strong id="ssh-count-collected">—</strong>
+      </button>
+    </div>
+
+    <div class="overview" id="map-overview" role="group" aria-label="Filtrar equipamentos por estado" hidden>
       <button type="button" class="stat stat-all" data-filter="all" aria-pressed="true">
         <span class="stat-label">Equipamentos</span><strong id="count-all">—</strong>
       </button>
@@ -77,7 +99,7 @@
     </div>
 
     <div class="workspace">
-      <section class="map-card" id="map-view" aria-labelledby="map-title">
+      <section class="map-card" id="map-view" aria-labelledby="map-title" hidden>
         <header class="map-bar">
           <div class="map-heading"><h2 id="map-title">Topologia</h2><span class="link-count" id="link-count"></span></div>
           <button type="button" class="secondary" id="edit-map" hidden>Editar mapa</button>
@@ -105,21 +127,23 @@
         </div>
       </section>
 
-      <section class="inventory-card" id="inventory-view" aria-labelledby="inventory-title" hidden>
+      <section class="inventory-card is-full-width" id="inventory-view" aria-labelledby="inventory-title">
         <header class="map-bar inventory-header">
           <h2 id="inventory-title">Equipamentos cadastrados</h2>
           <span class="result-count" id="inventory-count" role="status"></span>
         </header>
         <div class="inventory-table-wrap" id="inventory-table-wrap" tabindex="0" role="region" aria-label="Tabela de equipamentos" hidden>
           <table class="inventory-table">
-            <thead><tr><th scope="col">Equipamento</th><th scope="col">Marca e modelo</th><th scope="col">Site / POP</th><th scope="col">Estado</th></tr></thead>
+            <thead>
+              <tr><th scope="col">Equipamento</th><th scope="col" class="inventory-secondary">Site / POP</th><th scope="col" class="inventory-secondary">Estado</th><th scope="col" id="ssh-column">Gerência SSH</th></tr>
+            </thead>
             <tbody id="inventory-rows"></tbody>
           </table>
         </div>
         <p class="list-state" id="inventory-state">Carregando equipamentos…</p>
       </section>
 
-      <aside class="inspector" id="inspector" aria-label="Detalhes da rede">
+      <aside class="inspector" id="inspector" aria-label="Detalhes da rede" hidden>
         <div id="device-list-section">
           <header class="inspector-header">
             <h2 id="inspector-title">Equipamentos</h2>
@@ -132,7 +156,6 @@
             <ol class="neighbor-list" id="map-link-list"></ol>
           </details>
         </div>
-        <p class="list-state" id="inventory-hint" hidden>Selecione um equipamento para abrir seus detalhes.</p>
         <div id="detail-section" hidden>
           <div class="detail-body">
             <button type="button" class="back-button" id="close-detail">Ver equipamentos</button>
@@ -140,7 +163,17 @@
             <div id="detail-meta" class="detail-meta"></div>
             <dl class="detail-fields" id="detail-fields" hidden></dl>
             <p id="detail-text" class="detail-text"></p>
-            <button type="button" class="primary" id="open-device-config" aria-haspopup="dialog" hidden>Configuração</button>
+            <section class="device-management" id="device-management" aria-labelledby="device-management-title" hidden>
+              <h3 id="device-management-title">Gerenciamento</h3>
+              <p class="subtle" id="device-management-status"></p>
+              <div class="device-detail-controls">
+                <button type="button" class="primary" id="open-device-console" aria-haspopup="dialog" hidden>Console SSH</button>
+                <button type="button" class="secondary" id="collect-device-ssh" aria-haspopup="dialog" hidden>Ler configuração</button>
+                <button type="button" class="secondary" id="open-device-ssh" aria-haspopup="dialog" hidden>Conexão SSH</button>
+                <button type="button" class="secondary" id="open-router-change" aria-haspopup="dialog" hidden>Interfaces e IPs</button>
+                <button type="button" class="secondary" id="open-device-config" aria-haspopup="dialog" hidden>Configuração local</button>
+              </div>
+            </section>
             <div id="detail-actions" class="detail-actions" hidden>
               <button type="button" class="danger" id="remove-node">Remover do mapa</button>
             </div>
@@ -197,6 +230,64 @@
       <button type="button" class="primary" id="diagnostics-refresh">Verificar novamente</button>
     </footer>
   </dialog>
+  <dialog id="ssh-dialog" class="ssh-dialog" aria-labelledby="ssh-title" aria-describedby="ssh-device">
+    <header class="dialog-header">
+      <div>
+        <h2 id="ssh-title" tabindex="-1">Conexão SSH</h2>
+        <p id="ssh-device" class="subtle"></p>
+      </div>
+      <button type="button" class="dialog-close" data-close="ssh-dialog" aria-label="Fechar conexão SSH">×</button>
+    </header>
+    <form id="ssh-form" autocomplete="off">
+      <fieldset class="form-fields ssh-fields" id="ssh-fields" aria-label="Dados da conexão">
+        <label>Endereço do equipamento<input name="host" required maxlength="253" spellcheck="false" placeholder="IP ou nome DNS"></label>
+        <label>Porta<input name="port" type="number" value="22" min="1" max="65535" step="1" required></label>
+        <label>Usuário SSH<input name="username" required maxlength="128" spellcheck="false"></label>
+        <label>Plataforma
+          <select name="platform" required>
+            <option value="">Selecione</option>
+            <option value="routeros">MikroTik RouterOS</option>
+            <option value="vrp">Huawei VRP</option>
+            <option value="huawei-olt">Huawei OLT</option>
+            <option value="generic">Outros fabricantes (console SSH)</option>
+          </select>
+        </label>
+        <label>Método de autenticação
+          <select name="auth" required>
+            <option value="password">Senha</option>
+            <option value="key">Chave SSH local</option>
+          </select>
+        </label>
+        <label class="ssh-fingerprint">Impressão digital da chave do equipamento
+          <input name="fingerprint" required maxlength="52" spellcheck="false" placeholder="SHA256:…" aria-describedby="ssh-fingerprint-help">
+          <span id="ssh-fingerprint-help" class="subtle">Confirme a impressão digital SHA256 por um canal confiável, como o console do equipamento.</span>
+        </label>
+      </fieldset>
+      <div class="ssh-save">
+        <p class="subtle">As permissões da conta no equipamento definem o que você pode executar no console.</p>
+        <button type="submit" class="secondary" id="ssh-save">Salvar conexão</button>
+      </div>
+    </form>
+    <section class="ssh-operation" aria-labelledby="ssh-operation-title">
+      <h3 id="ssh-operation-title" tabindex="-1">Leitura da configuração</h3>
+      <p class="subtle" id="ssh-operation-hint"></p>
+      <label id="ssh-password-label" hidden>Senha SSH
+        <input type="password" id="ssh-password" maxlength="1024" autocomplete="new-password" aria-describedby="ssh-operation-hint">
+      </label>
+      <div class="ssh-actions">
+        <button type="button" id="ssh-test" class="secondary" disabled>Testar conexão</button>
+        <button type="button" id="ssh-collect" class="primary" disabled>Ler configuração</button>
+      </div>
+      <p role="status" class="subtle" id="ssh-status"></p>
+      <p role="alert" class="diagnostics-error" id="ssh-error" hidden></p>
+    </section>
+    <section class="ssh-snapshot" id="ssh-snapshot" aria-labelledby="ssh-snapshot-title">
+      <h3 id="ssh-snapshot-title" tabindex="-1">Última coleta</h3>
+      <p class="subtle" id="ssh-snapshot-state"></p>
+      <ul id="ssh-summary" hidden></ul>
+      <pre id="ssh-config" aria-label="Configuração coletada" tabindex="0" hidden></pre>
+    </section>
+  </dialog>
   <dialog id="node-dialog" aria-labelledby="node-dialog-title">
     <form id="node-form">
       <header class="dialog-header"><h2 id="node-dialog-title">Adicionar equipamento</h2><button type="button" class="dialog-close" data-close="node-dialog" aria-label="Fechar">×</button></header>
@@ -211,7 +302,10 @@
       </div>
       <div class="form-fields" id="manual-fields" hidden>
         <label>Nome<input id="manual-name" maxlength="80" autocomplete="off"></label>
-        <label>Tipo<input id="manual-type" maxlength="50"></label>
+        <label>Tipo<input id="manual-type" maxlength="50" placeholder="Roteador, switch, OLT…"></label>
+        <label>Marca<input id="manual-vendor" maxlength="80"></label>
+        <label>Modelo<input id="manual-model" maxlength="80"></label>
+        <label>Site / POP<input id="manual-site" maxlength="80"></label>
         <label>Observação <span class="subtle">(opcional)</span><textarea id="manual-detail" maxlength="300" rows="2"></textarea></label>
       </div>
       <p id="node-form-error" class="form-error" role="alert" hidden></p>

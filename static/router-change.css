@@ -1,0 +1,64 @@
+.router-change-dialog {
+  width: min(640px, calc(100% - 32px));
+  max-height: calc(100vh - 32px);
+  max-height: calc(100dvh - 32px);
+  overflow: hidden;
+}
+.router-change-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.router-change-dialog .dialog-header { align-items: flex-start; gap: 12px; }
+.router-change-dialog .dialog-close { flex: none; }
+#router-change-device { margin-top: 4px; overflow-wrap: anywhere; }
+.router-change-body {
+  min-height: 0;
+  padding: 14px 17px 17px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.router-change-body > p { margin-bottom: 8px; }
+#router-change-status:empty { display: none; }
+.router-change-body .form-fields { padding: 0; }
+.router-change-field { display: grid; gap: 4px; font-size: .875rem; font-weight: 650; }
+.router-change-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#router-change-address-hint { font-weight: 400; }
+#router-change-inventory {
+  margin-top: 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+#router-change-inventory summary { padding: 10px; cursor: pointer; font-weight: 650; }
+.router-change-table-wrap { overflow: auto; }
+.router-change-table { width: 100%; border-collapse: collapse; font-size: .875rem; }
+.router-change-table th,
+.router-change-table td { padding: 8px 10px; border-top: 1px solid var(--border); text-align: left; }
+.router-change-table thead { background: #f8fbff; }
+.router-change-table td { white-space: pre-line; overflow-wrap: anywhere; }
+#router-change-collect, #router-change-reload { margin-top: 10px; }
+.router-change-comparison {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.router-change-card {
+  min-width: 0;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #f8fbff;
+  overflow-wrap: anywhere;
+}
+.router-change-card h4 { margin-bottom: 6px; }
+.router-change-card dl {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 4px 8px;
+  margin: 0;
+  font-size: .875rem;
+}
+.router-change-card dt { color: var(--muted); }
+.router-change-card dd { margin: 0; }
+@media (max-width: 440px) {
+  .router-change-comparison { grid-template-columns: minmax(0, 1fr); }
+}

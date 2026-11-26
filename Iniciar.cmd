@@ -1,6 +1,10 @@
 @echo off
 setlocal
 set "MAPA_APP=%~dp0server.py"
+if exist "%~dp0.venv\Scripts\python.exe" (
+    "%~dp0.venv\Scripts\python.exe" "%MAPA_APP%" %*
+    exit /b
+)
 set "MAPA_PYTHON=%USERPROFILE%\.cache\codex-runtimes\codex-primary-runtime\dependencies\python\python.exe"
 if exist "%MAPA_PYTHON%" (
     "%MAPA_PYTHON%" "%MAPA_APP%" %*

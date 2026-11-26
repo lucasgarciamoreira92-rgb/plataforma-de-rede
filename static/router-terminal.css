@@ -1,0 +1,54 @@
+.router-terminal-dialog {
+  width: min(1120px, calc(100% - 32px));
+  height: min(860px, calc(100vh - 32px));
+  height: min(860px, calc(100dvh - 32px));
+  max-width: none;
+  max-height: none;
+  overflow: hidden;
+}
+.router-terminal-dialog[open] {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.router-terminal-header { gap: 12px; }
+.router-terminal-header .dialog-close { flex: none; }
+#router-terminal-device { margin-top: 4px; overflow-wrap: anywhere; }
+.router-terminal-body {
+  min-height: 0;
+  padding: 12px 15px 15px;
+  display: grid;
+  grid-template-rows: auto auto auto minmax(0, 1fr);
+}
+.router-terminal-toolbar, .router-terminal-login {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 7px;
+}
+.router-terminal-login.form-fields { margin: 0; padding: 0; }
+.router-terminal-login input { min-width: 0; }
+.router-terminal-toolbar { margin-bottom: 8px; }
+#router-terminal-status, #router-terminal-error { margin-bottom: 8px; }
+#router-terminal-status:empty { margin-bottom: 0; }
+.router-terminal-panel {
+  grid-row: 4;
+  min-height: 0;
+  min-width: 0;
+  padding: 10px;
+  overflow: hidden;
+  border: 1px solid #2b4566;
+  border-radius: 8px;
+  background: #101e34;
+}
+.router-terminal-panel:focus-within { box-shadow: 0 0 0 2px #70a9ff; }
+.router-terminal-mount, .router-terminal-mount .xterm { width: 100%; height: 100%; }
+.router-terminal-mount .xterm-helper-textarea:focus { outline: none; }
+@media (max-width: 640px) {
+  .router-terminal-dialog {
+    width: calc(100% - 12px);
+    height: calc(100vh - 12px);
+    height: calc(100dvh - 12px);
+  }
+  .router-terminal-body { padding: 8px 9px 9px; }
+  .router-terminal-panel { padding: 6px; }
+}

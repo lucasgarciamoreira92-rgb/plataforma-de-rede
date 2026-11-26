@@ -1,13 +1,27 @@
 # Plataforma de gestão de rede
 
-A plataforma local abre no **Mapa geral** com o inventário vazio.
+A plataforma local abre no **Inventário**, onde você cadastra e gerencia os equipamentos
+da rede. A aba **Mapa** mostra a topologia e permite organizar os equipamentos e as conexões.
 
 ## Abrir no Mac
 
-1. Extraia o ZIP e abra `Iniciar no Mac.command` no Finder. O iniciador requer Python 3.10 ou superior.
-2. O mapa abre no navegador em `http://127.0.0.1:8766/`. Mantenha o Terminal aberto enquanto usa o aplicativo.
+Na primeira vez, clone o repositório no Terminal:
 
-Você também pode abrir o Terminal na pasta extraída e executar `python3 server.py --open-browser`.
+```sh
+git clone https://github.com/lucasgarciamoreira92-rgb/plataforma-de-rede.git
+cd plataforma-de-rede
+```
+
+Para abrir uma versão nova, encerre o aplicativo e execute na pasta do projeto:
+
+```sh
+git pull --ff-only origin main
+sh "./Iniciar no Mac.command"
+```
+
+O iniciador requer Python 3.10 ou superior e abre o inventário em
+`http://127.0.0.1:8766/`. Mantenha o Terminal aberto durante o uso. Na primeira
+vez que usar SSH, instale a dependência pelo comando indicado abaixo.
 
 ## Abrir no Windows
 
@@ -15,11 +29,80 @@ Você também pode abrir o Terminal na pasta extraída e executar `python3 serve
 2. Abra no navegador o endereço mostrado no terminal, normalmente `http://127.0.0.1:8766/`.
 3. Mantenha a janela do terminal aberta enquanto usa o aplicativo. Para encerrar, pressione Ctrl+C nela.
 
-## Trabalhar no código
+## Conexão SSH e leitura da configuração
 
-- `server.py` contém o servidor local, a API de topologia e o armazenamento do desenho.
-- `device_config.py` contém a leitura de registros de configuração, a validação de VLANs e a revisão de alterações.
-- `static/` contém as telas do mapa, do inventário, da ficha e os formulários de configuração.
-- `zabbix_source.py` contém a base para consulta ao Zabbix.
+Cadastre o equipamento pelo **Inventário** e abra **Conexão SSH** na ficha. Informe o IP de
+gerência ou DNS, a porta, o usuário, a plataforma e a impressão digital `SHA256:…` da
+chave de host SSH. Confirme a impressão digital por uma fonte confiável, como o console
+do equipamento ou a equipe responsável. A plataforma confere a chave antes de autenticar.
 
-O aplicativo usa a pasta `.data` ao lado do código para guardar alterações locais. Os formulários de configuração ficam disponíveis quando o equipamento tem um registro de configuração associado. A conexão SSH é a próxima etapa de desenvolvimento.
+Use uma conta com permissões para as operações que pretende fazer. Escolha **Senha** para informar a senha a
+cada operação ou **Chave SSH local** para usar o agente SSH ou as chaves padrão do usuário
+que roda a plataforma. Salve, clique em **Testar conexão** para conferir a autenticação e
+em **Ler configuração** para consultar, visualizar e resumir a configuração disponível.
+O computador que roda a plataforma precisa alcançar a rede de gerência do equipamento.
+
+A coleta oferece perfis para MikroTik RouterOS, Huawei VRP e Huawei OLT. Ela preserva a
+última leitura bem-sucedida da conexão em `.data/router-ssh/` e tenta ocultar linhas que
+contêm credenciais em formatos conhecidos. A configuração pode conter dados internos
+da rede. Os números do resumo contam entradas da configuração coletada. As senhas
+digitadas para autenticação são usadas em memória durante a operação.
+
+O aplicativo usa a pasta `.data` ao lado do código para guardar o mapa e as conexões.
+Preserve essa pasta ao atualizar uma instalação existente.
+
+### Interfaces e endereços IP
+
+Abra **Interfaces e IPs** após coletar a configuração em execução. A ficha lista as
+interfaces e os endereços encontrados na coleta. Selecione a interface e revise o
+antes e o depois. **Aplicar no equipamento** envia a alteração por SSH. A plataforma
+compara a configuração atual com a prévia e confirma o resultado com uma nova leitura.
+Se a configuração mudou desde a coleta, leia novamente antes de revisar.
+
+| Perfil | Alterações disponíveis |
+| --- | --- |
+| MikroTik RouterOS | Editar descrição da interface e adicionar IPv4 ou IPv6 estático em CIDR |
+| Huawei VRP com aplicação imediata | Editar descrição e adicionar IPv4 secundário em uma interface com IPv4 principal |
+| Huawei OLT | Consulta por SSH |
+
+As operações de IP adicionam um endereço e preservam os que já estão configurados.
+No Huawei VRP, a plataforma aplica na configuração em execução. Para manter a
+mudança após reiniciar, use o processo de salvamento da sua rede.
+
+### Console SSH
+
+Abra **Console SSH** na linha do equipamento para usar a CLI nativa dentro do
+inventário. O terminal encaminha o teclado, inclusive Tab, setas e Ctrl+C, e
+acompanha o tamanho do painel. Você pode colar comandos e navegar pelos modos
+que o equipamento oferece para a conta autenticada.
+
+Use o perfil **Outros fabricantes (console SSH)** para equipamentos que oferecem
+uma sessão de terminal SSH e usam comandos próprios para consultar a configuração.
+
+As alterações realizadas pelo console seguem as regras do equipamento. Use os
+comandos de conferência, aplicação e salvamento do próprio sistema operacional
+de rede. **Configuração coletada** abre a última leitura que a plataforma salvou.
+Para atualizar essa leitura depois de editar, encerre a sessão e use **Ler configuração**.
+
+O console valida a mesma impressão digital SHA256 cadastrada na ficha. A sessão
+fica em memória e encerra ao desconectar ou quando o navegador para de responder.
+O emulador inclui [xterm.js 6.0.0](https://github.com/xtermjs/xterm.js/releases/tag/6.0.0),
+com licença em `static/vendor/xterm.LICENSE`.
+
+### Instalação inicial da dependência SSH
+
+Se o lançador ainda não tiver acesso ao Paramiko, abra o terminal na pasta do
+aplicativo e execute os comandos da sua plataforma uma vez. Depois, reabra pelo
+lançador normal.
+
+**Windows** (PowerShell)
+
+```powershell
+.\Iniciar.cmd --install-ssh
+```
+
+**Mac** (Terminal)
+
+```bash
+sh "./Iniciar no Mac.command" --install-ssh
+```

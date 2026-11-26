@@ -13,14 +13,14 @@ if [ ! -f "$app_dir/server.py" ]; then
 fi
 
 path_python=$(command -v python3 2>/dev/null || :)
-for python in "$path_python" /opt/homebrew/bin/python3 /usr/local/bin/python3 \
+for python in "$app_dir/.venv/bin/python" "$path_python" /opt/homebrew/bin/python3 /usr/local/bin/python3 \
     /Library/Frameworks/Python.framework/Versions/Current/bin/python3; do
     [ -n "$python" ] && [ -x "$python" ] || continue
     if [ "$python" = /usr/bin/python3 ] && ! /usr/bin/xcode-select -p >/dev/null 2>&1; then
         continue
     fi
     if "$python" -c 'import sys; sys.exit(sys.version_info < (3, 10))' >/dev/null 2>&1; then
-        exec "$python" -B "$app_dir/server.py" --open-browser
+        exec "$python" -B "$app_dir/server.py" --open-browser "$@"
     fi
 done
 

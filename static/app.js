@@ -11,6 +11,7 @@ const editButton = byId('edit-map');
 const search = byId('search');
 const sitePicker = byId('site-picker');
 const filterButtons = [...document.querySelectorAll('[data-filter]')];
+const sshFilterButtons = [...document.querySelectorAll('[data-ssh-filter]')];
 const mapName = byId('map-name');
 const nodeDialog = byId('node-dialog');
 const linkDialog = byId('link-dialog');
@@ -46,9 +47,10 @@ const configurationGuides = {
 const edgeColor = { ok: '#6aaea8', warning: '#daa24f', critical: '#e8797e', unknown: '#577698' };
 let diagnosticsRun = 0;
 const state = {
-  maps: [], source: null, map: null, nodes: [], links: [], updatedAt: null,
+  maps: [], source: null, map: null, nodes: [], links: [], updatedAt: null, layoutRevision: '',
   hosts: [], selected: null, selectedLink: null, previousNode: null, editLinkId: null,
-  view: 'mapa', site: '', search: '', filter: 'all', editing: false, dirty: false,
+  view: 'inventario', site: '', search: '', filter: 'all', sshFilter: 'all',
+  editing: false, dirty: false, registrationId: '',
   busy: false, saving: false, hostsLoading: false, hostRequest: 0,
   offsetX: 0, offsetY: 0, zoom: 1, fitZoom: 1, followingFit: true,
   nodeElements: new Map(), nodesById: new Map(), drag: null, ignoreClicksUntil: 0, frame: 0
@@ -199,8 +201,33 @@ function matchesSite(node) {
   return !state.site || node.site === state.site;
 }
 
+function canManageDevices() {
+  return state.map?.id === 'local';
+}
+
+function isManagementView() {
+  return state.view === 'inventario' && canManageDevices();
+}
+
+const managementLabels = {
+  missing: 'Sem SSH', configured: 'Aguardando coleta', collected: 'Com coleta'
+};
+
+function managementState(node) {
+  if (node.ssh_collected_at && node.ssh_platform !== 'generic') return 'collected';
+  return node.ssh_configured ? 'configured' : 'missing';
+}
+
+function managementLabel(node) {
+  if (node.ssh_configured && node.ssh_platform === 'generic') return 'SSH configurado';
+  return managementLabels[managementState(node)];
+}
+
 function matching(node) {
-  return matchesSite(node) && (state.filter === 'all' || node.status === state.filter)
+  const matchesStatus = isManagementView()
+    ? state.sshFilter === 'all' || managementState(node) === state.sshFilter
+    : state.filter === 'all' || node.status === state.filter;
+  return matchesSite(node) && matchesStatus
     && (!state.search || norm([node.name, node.type, node.vendor, node.model, node.site, node.detail].join(' ')).includes(state.search));
 }
 
@@ -289,8 +316,21 @@ function renderWorld() {
 }
 
 function renderSummary() {
+  const management = isManagementView();
+  byId('manager-overview').hidden = !management;
+  byId('map-overview').hidden = !state.map || management;
   if (!state.map) return;
   const nodes = state.nodes.filter(matchesSite);
+  if (management) {
+    const counts = { all: nodes.length, missing: 0, configured: 0, collected: 0 };
+    for (const node of nodes) counts[managementState(node)]++;
+    for (const button of sshFilterButtons) {
+      const filter = button.dataset.sshFilter;
+      byId('ssh-count-' + filter).textContent = counts[filter];
+      button.setAttribute('aria-pressed', String(state.sshFilter === filter));
+    }
+    return;
+  }
   const counts = { all: nodes.length, ok: 0, warning: 0, critical: 0, unknown: 0 };
   for (const node of nodes) counts[node.status]++;
   for (const button of filterButtons) {
@@ -328,12 +368,15 @@ function linkRow(link, neighbor = null) {
 
 function renderInventory(items, total) {
   if (state.view !== 'inventario') return;
+  const management = canManageDevices();
+  byId('ssh-column').hidden = !management;
   byId('inventory-count').textContent = state.nodes.length ? items.length + ' de ' + total : '';
   byId('inventory-table-wrap').hidden = !items.length;
   const message = byId('inventory-state');
   message.hidden = Boolean(items.length);
   message.textContent = state.map
-    ? state.nodes.length ? 'Nenhum equipamento corresponde aos filtros.' : 'O inventário está vazio. Você pode cadastrar equipamentos em Mapa.'
+    ? state.nodes.length ? 'Nenhum equipamento corresponde aos filtros.'
+      : management ? 'Nenhum equipamento cadastrado.' : 'Nenhum equipamento neste mapa.'
     : state.busy ? 'Carregando equipamentos…' : 'Inventário indisponível.';
   byId('inventory-rows').replaceChildren(...items.map(node => {
     const row = el('tr', state.selected === node.id ? 'is-selected' : '');
@@ -341,15 +384,59 @@ function renderInventory(items, total) {
     const button = el('button', 'inventory-name', node.name);
     button.type = 'button';
     button.dataset.selectNode = node.id;
-    equipment.append(button, el('span', 'row-meta', node.type));
-    const status = el('td');
+    equipment.append(button, el('span', 'row-meta', [node.type, node.vendor, node.model].filter(Boolean).join(' · ')));
+    const site = el('td', 'inventory-secondary', node.site || '—');
+    const status = el('td', 'inventory-secondary');
     const badge = el('span', 'inventory-status');
     badge.append(nodeDot(node.status), el('span', '', statusLabels[node.status]));
     status.append(badge);
-    row.append(equipment, el('td', '', [node.vendor, node.model].filter(Boolean).join(' · ') || '—'),
-      el('td', '', node.site || '—'), status);
+    row.append(equipment, site, status);
+    if (management) row.append(inventorySshCell(node));
     return row;
   }));
+}
+
+function formatCollectionDate(value) {
+  const date = new Date(value ?? '');
+  return Number.isNaN(date.getTime()) ? '' :
+    date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+}
+
+function inventorySshCell(node) {
+  const cell = el('td', 'inventory-management');
+  if (!node.saved) {
+    cell.textContent = 'Pendente';
+    return cell;
+  }
+  const management = managementState(node);
+  const status = el('span', 'management-state', managementLabel(node));
+  const generic = node.ssh_platform === 'generic';
+  status.dataset.state = generic ? 'terminal' : management;
+  const sshLabel = generic || !node.ssh_configured ? 'Conexão SSH'
+    : management === 'collected' ? 'Ver configuração' : 'Ler configuração';
+  cell.append(status);
+  if (management === 'collected') cell.append(el('span', 'row-meta', formatCollectionDate(node.ssh_collected_at)));
+  const actions = el('div', 'inventory-actions');
+  if (node.ssh_configured && window.routerTerminal?.open) {
+    actions.append(inventoryAction(node, 'Console SSH', 'inventoryConsole'));
+  }
+  actions.append(inventoryAction(node, sshLabel, 'inventorySsh'));
+  if (!generic && node.ssh_configured && window.routerChange?.open) {
+    actions.append(inventoryAction(node, 'Interfaces e IPs', 'inventoryEditor'));
+  }
+  cell.append(actions);
+  return cell;
+}
+
+function inventoryAction(node, label, key) {
+  const className = key === 'inventoryConsole' ? 'primary inventory-console' : 'inventory-ssh';
+  const action = el('button', className, label);
+  action.type = 'button';
+  action.dataset[key] = node.id;
+  action.disabled = state.saving || state.busy;
+  action.setAttribute('aria-label', label + ' de ' + node.name);
+  action.setAttribute('aria-haspopup', 'dialog');
+  return action;
 }
 
 function renderLinkDetail(link) {
@@ -363,7 +450,7 @@ function renderLinkDetail(link) {
     row.append(el('span', 'connection-role', role), rowButton(node, port || 'Porta não informada', 'neighbor-row'));
     return row;
   }));
-  byId('link-detail-actions').hidden = !state.editing;
+  byId('link-detail-actions').hidden = !state.editing || state.view !== 'mapa';
   byId('edit-link').disabled = state.saving;
   byId('remove-link').disabled = state.saving;
 }
@@ -374,12 +461,11 @@ function renderInspector() {
   const items = state.nodes.filter(matching);
   const total = state.nodes.filter(matchesSite).length;
   const showList = !node && !selectedLink && state.view === 'mapa';
-  const emptyInventory = state.view === 'inventario' && !state.nodes.length;
-  byId('inspector').hidden = emptyInventory;
-  byId('inventory-view').classList.toggle('is-empty', emptyInventory);
+  const inventoryWithoutSelection = state.view === 'inventario' && !node && !selectedLink;
+  byId('inspector').hidden = inventoryWithoutSelection;
+  byId('inventory-view').classList.toggle('is-full-width', inventoryWithoutSelection);
   byId('filter-bar').hidden = !state.nodes.length;
   byId('device-list-section').hidden = !showList;
-  byId('inventory-hint').hidden = Boolean(node || selectedLink || state.view !== 'inventario');
   byId('detail-section').hidden = !node;
   byId('link-detail-section').hidden = !selectedLink;
   renderInventory(items, total);
@@ -392,8 +478,8 @@ function renderInspector() {
     const fields = [['Marca', node.vendor], ['Modelo', node.model], ['Site / POP', node.site]].filter(([, value]) => value);
     byId('detail-fields').replaceChildren(...fields.flatMap(([label, value]) => [el('dt', '', label), el('dd', '', value)]));
     byId('detail-fields').hidden = !fields.length;
-    byId('open-device-config').hidden = !node.config_ready || !window.deviceConfig?.open;
-    byId('detail-actions').hidden = !state.editing;
+    renderDeviceManagement(node);
+    byId('detail-actions').hidden = !state.editing || state.view !== 'mapa';
     byId('remove-node').disabled = state.saving;
 
     const neighbors = state.links.filter(link => link.from === node.id || link.to === node.id);
@@ -421,8 +507,37 @@ function renderInspector() {
   byId('map-link-list').replaceChildren(...links.map(link => linkRow(link)));
 }
 
+function renderDeviceManagement(node) {
+  const local = canManageDevices();
+  const generic = node.ssh_platform === 'generic';
+  const unavailable = !node.saved || state.saving || state.busy;
+  const section = byId('device-management');
+  const localConfig = byId('open-device-config');
+  localConfig.hidden = !node.config_ready || !window.deviceConfig?.open;
+  section.hidden = !local && localConfig.hidden;
+  byId('device-management-status').textContent = local
+    ? node.saved ? managementLabel(node)
+      : 'Salve o mapa para gerenciar este equipamento.' : '';
+  const sshButton = byId('open-device-ssh');
+  const consoleButton = byId('open-device-console');
+  consoleButton.hidden = !local || !node.saved || !node.ssh_configured || !window.routerTerminal?.open;
+  consoleButton.disabled = unavailable;
+  sshButton.hidden = !local;
+  sshButton.className = node.ssh_configured ? 'secondary' : 'primary';
+  sshButton.disabled = unavailable;
+  const collectButton = byId('collect-device-ssh');
+  collectButton.hidden = !local || !node.ssh_configured || generic;
+  collectButton.disabled = unavailable;
+  collectButton.className = consoleButton.hidden ? 'primary' : 'secondary';
+  byId('open-router-change').hidden = !local || !node.saved || generic || !window.routerChange?.open;
+  byId('open-router-change').disabled = unavailable;
+}
+
 function renderToolbar() {
   const disabled = state.busy || state.saving;
+  const addEquipment = byId('inventory-add');
+  addEquipment.hidden = !isManagementView();
+  addEquipment.disabled = disabled;
   byId('map-picker').hidden = state.maps.length < 2;
   byId('verify-zabbix').hidden = state.source !== 'zabbix';
   mapSelector.disabled = disabled || !state.maps.length;
@@ -490,6 +605,7 @@ function clearSelection() {
 
 function focusEquipmentList() {
   const target = state.nodes.length ? search
+    : isManagementView() ? byId('inventory-add')
     : state.view === 'mapa' && state.map?.editable ? byId('empty-add')
     : byId('nav-' + state.view);
   target.focus({ preventScroll: true });
@@ -514,11 +630,18 @@ function setView(view) {
     else item.removeAttribute('aria-current');
   }
   const mapVisible = view === 'mapa';
+  if (!mapVisible) {
+    state.selectedLink = null;
+    state.previousNode = null;
+  }
   byId('page-title').textContent = mapVisible ? 'Mapa de rede' : 'Inventário';
   byId('map-view').hidden = !mapVisible;
   byId('inventory-view').hidden = mapVisible;
+  renderToolbar();
+  renderSummary();
   renderInspector();
   if (mapVisible) {
+    syncNodeDisplay();
     if (state.followingFit) fit();
     else redraw();
   }
@@ -659,6 +782,23 @@ function drawEdges() {
   ctx.globalAlpha = 1;
 }
 
+function normalizeNode(node) {
+  const id = optionalText(node?.id);
+  const x = Number(node?.x);
+  const y = Number(node?.y);
+  if (!id || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return {
+    id, x, y, name: optionalText(node.name) || 'Equipamento',
+    type: optionalText(node.type) || 'Equipamento', host_id: optionalText(node.host_id),
+    status: statusOf(node.status), detail: optionalText(node.detail),
+    vendor: optionalText(node.vendor), model: optionalText(node.model), site: optionalText(node.site),
+    saved: true, config_ready: node.config_ready === true,
+    ssh_configured: node.ssh_configured === true, ssh_collected_at: optionalText(node.ssh_collected_at),
+    ssh_platform: optionalText(node.ssh_platform),
+    verification: normalizeVerification(node.verification)
+  };
+}
+
 function applyTopology(data, preserveView = false) {
   if (!data?.map || !Array.isArray(data.nodes) || !Array.isArray(data.links)) {
     throw new Error('O servidor retornou um mapa incompleto.');
@@ -671,22 +811,13 @@ function applyTopology(data, preserveView = false) {
     height: positive(data.map.height, 620),
     editable: Boolean(data.map.editable || listed?.editable)
   };
+  state.layoutRevision = optionalText(data.layout_revision);
   const knownIds = new Set();
-  state.nodes = data.nodes.flatMap(node => {
-    const id = optionalText(node.id);
-    const x = Number(node.x);
-    const y = Number(node.y);
-    if (!id || knownIds.has(id) || !Number.isFinite(x) || !Number.isFinite(y)) return [];
-    knownIds.add(id);
-    return [{
-      id, x, y, name: optionalText(node.name) || 'Equipamento',
-      type: optionalText(node.type) || 'Equipamento',
-      host_id: optionalText(node.host_id),
-      status: statusOf(node.status), detail: optionalText(node.detail),
-      vendor: optionalText(node.vendor), model: optionalText(node.model), site: optionalText(node.site),
-      config_ready: node.config_ready === true,
-      verification: normalizeVerification(node.verification)
-    }];
+  state.nodes = data.nodes.flatMap(raw => {
+    const node = normalizeNode(raw);
+    if (!node || knownIds.has(node.id)) return [];
+    knownIds.add(node.id);
+    return [node];
   });
   state.links = data.links.flatMap(link => {
     const from = optionalText(link.from);
@@ -714,7 +845,7 @@ function applyTopology(data, preserveView = false) {
   source.textContent = state.source === 'zabbix' ? 'Zabbix' : 'Rede local';
   const date = new Date(state.updatedAt ?? '');
   byId('updated').textContent = Number.isNaN(date.getTime())
-    ? 'Topologia carregada'
+    ? 'Equipamentos atualizados'
     : 'Atualizado em ' + date.toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
   renderSites();
   renderAll();
@@ -756,7 +887,7 @@ async function load(mapId, listMaps = false, preserveView = false) {
   } finally {
     state.busy = false;
     renderToolbar();
-    if (!state.map) renderInspector();
+    renderInspector();
   }
 }
 
@@ -792,6 +923,7 @@ async function save() {
   try {
     const data = await api('/api/layout', 'PUT', {
       map: { name, width: state.map.width, height: state.map.height },
+      ...(state.layoutRevision ? { layout_revision: state.layoutRevision } : {}),
       nodes: state.nodes.map(node => ({
         id: node.id, name: node.name, type: node.type,
         x: Math.round(node.x), y: Math.round(node.y),
@@ -847,14 +979,17 @@ function updateNodeDialog() {
   byId('manual-fields').hidden = !manual;
   byId('host-fields').hidden = manual;
   byId('manual-name').required = manual;
-  byId('confirm-node').disabled = !manual && (state.hostsLoading || !state.hosts.length);
+  byId('confirm-node').disabled = state.saving || (!manual && (state.hostsLoading || !state.hosts.length));
 }
 
 async function openNodeDialog() {
-  if (!state.map?.editable || state.saving) return;
-  if (!state.editing) beginEdit();
+  if (!state.map?.editable || state.saving || state.busy) return;
+  state.registrationId = isManagementView() ? uniqueId('node') : '';
+  if (!state.registrationId && !state.editing) beginEdit();
   const form = byId('node-form');
   form.reset();
+  byId('node-dialog-title').textContent = state.registrationId ? 'Cadastrar equipamento' : 'Adicionar ao mapa';
+  byId('confirm-node').textContent = state.registrationId ? 'Cadastrar' : 'Adicionar';
   formError('node-form-error');
   state.hosts = [];
   const zabbix = state.source === 'zabbix';
@@ -892,8 +1027,9 @@ async function openNodeDialog() {
   }
 }
 
-function addNode(event) {
+async function addNode(event) {
   event.preventDefault();
+  if (state.saving) return;
   const manual = byId('node-form').elements.origin.value === 'manual';
   const host = state.hosts.find(item => String(item.id) === byId('host-select').value);
   const name = manual ? byId('manual-name').value.trim() : optionalText(host?.name);
@@ -902,13 +1038,20 @@ function addNode(event) {
     return;
   }
   const node = {
-    id: uniqueId('node'), name,
+    id: state.registrationId || uniqueId('node'), name,
     type: manual ? byId('manual-type').value.trim() || 'Equipamento' : optionalText(host.type) || 'Equipamento',
     detail: manual ? byId('manual-detail').value.trim() : optionalText(host.detail),
     status: manual ? 'unknown' : statusOf(host.status),
     host_id: manual ? '' : String(host.id),
+    vendor: manual ? byId('manual-vendor').value.trim() : optionalText(host.vendor),
+    model: manual ? byId('manual-model').value.trim() : optionalText(host.model),
+    site: manual ? byId('manual-site').value.trim() : optionalText(host.site),
     ...nextPosition()
   };
+  if (state.registrationId) {
+    await registerDevice(node);
+    return;
+  }
   state.nodes.push(node);
   nodeDialog.close();
   markDirty();
@@ -920,6 +1063,50 @@ function addNode(event) {
     if (displayedX < 0 || displayedY < 0 || displayedX > viewport.clientWidth || displayedY > viewport.clientHeight) fit();
   }
   selectNode(node.id, false, false);
+}
+
+async function registerDevice(node) {
+  state.saving = true;
+  const closeButtons = nodeDialog.querySelectorAll('[data-close]');
+  for (const button of closeButtons) button.disabled = true;
+  formError('node-form-error');
+  byId('confirm-node').textContent = 'Cadastrando…';
+  updateNodeDialog();
+  renderToolbar();
+  try {
+    const { status, ...device } = node;
+    if (state.dirty && state.layoutRevision) device.layout_revision = state.layoutRevision;
+    const data = await api('/api/devices', 'POST', device);
+    const registered = normalizeNode(data.nodes?.find(item => item.id === node.id));
+    if (!registered) throw new Error('O servidor não retornou o equipamento cadastrado.');
+    if (!matching(registered)) {
+      state.site = '';
+      state.search = '';
+      state.sshFilter = 'all';
+      search.value = '';
+    }
+    if (state.dirty) {
+      state.layoutRevision = optionalText(data.layout_revision);
+      state.nodes.push(registered);
+      renderSites();
+      renderAll();
+    } else {
+      applyTopology(data, true);
+    }
+    nodeDialog.close();
+    selectNode(node.id);
+    byId('updated').textContent = 'Equipamento cadastrado';
+    if (data.warning) showError(optionalText(data.warning), true);
+  } catch (error) {
+    formError('node-form-error', errorMessage(error));
+  } finally {
+    state.saving = false;
+    for (const button of closeButtons) button.disabled = false;
+    byId('confirm-node').textContent = 'Cadastrar';
+    updateNodeDialog();
+    renderToolbar();
+    renderInspector();
+  }
 }
 
 function fillDestination() {
@@ -1064,6 +1251,7 @@ mapSelector.addEventListener('change', () => {
   state.previousNode = null;
   state.site = '';
   state.filter = 'all';
+  state.sshFilter = 'all';
   state.search = '';
   search.value = '';
   load(mapSelector.value);
@@ -1083,6 +1271,7 @@ editButton.addEventListener('click', () => {
 
 mapName.addEventListener('input', markDirty);
 byId('add-node').addEventListener('click', openNodeDialog);
+byId('inventory-add').addEventListener('click', openNodeDialog);
 byId('empty-add').addEventListener('click', openNodeDialog);
 byId('add-link').addEventListener('click', () => openLinkDialog());
 byId('save-layout').addEventListener('click', save);
@@ -1133,6 +1322,34 @@ for (const button of filterButtons) {
     syncNodeDisplay();
   });
 }
+
+for (const button of sshFilterButtons) {
+  button.addEventListener('click', () => {
+    state.sshFilter = state.sshFilter === button.dataset.sshFilter ? 'all' : button.dataset.sshFilter;
+    state.selected = null;
+    state.selectedLink = null;
+    state.previousNode = null;
+    renderSummary();
+    renderInspector();
+  });
+}
+
+byId('inventory-rows').addEventListener('click', event => {
+  const action = event.target.closest('[data-inventory-ssh], [data-inventory-editor], [data-inventory-console]');
+  if (!action || action.disabled) return;
+  const { inventorySsh, inventoryEditor, inventoryConsole } = action.dataset;
+  const node = state.nodesById.get(inventorySsh ?? inventoryEditor ?? inventoryConsole);
+  if (!canManageDevices() || !node?.saved || state.saving || state.busy) return;
+  if (inventoryConsole) {
+    if (node.ssh_configured) window.routerTerminal?.open(node.id, node.name);
+  } else if (inventoryEditor) {
+    if (node.ssh_platform !== 'generic') window.routerChange?.open(node.id, node.name);
+  } else {
+    const mode = node.ssh_platform === 'generic' || !node.ssh_configured ? 'settings'
+      : node.ssh_collected_at ? 'snapshot' : 'collect';
+    openSsh(node, { fromInventory: true, mode });
+  }
+});
 
 world.addEventListener('click', event => {
   const node = event.target.closest('[data-node-id]');
@@ -1194,6 +1411,9 @@ new ResizeObserver(() => state.followingFit ? fit() : redraw()).observe(viewport
 
 byId('node-form').addEventListener('change', updateNodeDialog);
 byId('node-form').addEventListener('submit', addNode);
+nodeDialog.addEventListener('cancel', event => {
+  if (state.saving && state.registrationId) event.preventDefault();
+});
 byId('link-from').addEventListener('change', fillDestination);
 byId('link-form').addEventListener('submit', applyLink);
 
@@ -1206,6 +1426,259 @@ diagnosticsDialog.addEventListener('close', () => {
   if (!diagnosticsDialog.open) diagnosticsRun += 1;
 });
 guidePlatform.addEventListener('change', renderConfigurationGuide);
+
+const sshDialog = byId('ssh-dialog');
+const sshForm = byId('ssh-form');
+const sshPassword = byId('ssh-password');
+const sshTest = byId('ssh-test');
+const sshCollect = byId('ssh-collect');
+let sshView = null;
+
+function sshSettings() {
+  const { host, port, username, platform, fingerprint, auth } = sshForm.elements;
+  return {
+    host: host.value.trim(), port: port.valueAsNumber, username: username.value.trim(),
+    platform: platform.value, fingerprint: fingerprint.value.trim(), auth: auth.value
+  };
+}
+
+function sshSettingsChanged(connection) {
+  if (!connection) return true;
+  return Object.entries(sshSettings()).some(([field, value]) => connection[field] !== value);
+}
+
+function showSshError(message = '') {
+  const error = byId('ssh-error');
+  error.textContent = message;
+  error.hidden = !message;
+}
+
+function updateSshControls() {
+  const { connection, ready, busy } = sshView;
+  const changed = sshSettingsChanged(connection);
+  const fieldsDisabled = !ready || busy;
+  const canOperate = !fieldsDisabled && !changed;
+  const generic = connection?.platform === 'generic';
+  const passwordAuth = ready && !changed && connection?.auth === 'password';
+  byId('ssh-fields').disabled = fieldsDisabled;
+  byId('ssh-save').disabled = fieldsDisabled || !changed;
+  byId('ssh-password-label').hidden = !passwordAuth;
+  sshPassword.disabled = !canOperate;
+  if (!passwordAuth) sshPassword.value = '';
+  sshTest.disabled = !canOperate;
+  sshCollect.hidden = generic;
+  sshCollect.disabled = !canOperate || generic;
+  byId('ssh-snapshot').hidden = generic;
+  byId('ssh-operation-title').textContent = generic ? 'Teste de conexão' : 'Leitura da configuração';
+
+  const hint = byId('ssh-operation-hint');
+  if (!ready) hint.textContent = '';
+  else if (changed) {
+    hint.textContent = sshForm.elements.platform.value === 'generic'
+      ? 'Salve os dados da conexão para testar e abrir o console.'
+      : 'Salve os dados da conexão para testar ou ler a configuração.';
+  } else if (passwordAuth) {
+    hint.textContent = generic
+      ? 'Informe a senha a cada teste. Ela é descartada após o envio.'
+      : 'Informe a senha a cada teste ou leitura. Ela é descartada após o envio.';
+  } else hint.textContent = 'A conexão usa a chave SSH disponível no computador que executa a plataforma.';
+}
+
+function showSshSnapshot(snapshot, empty = 'Nenhuma configuração coletada.') {
+  const state = byId('ssh-snapshot-state');
+  const summary = byId('ssh-summary');
+  const config = byId('ssh-config');
+  if (!snapshot) {
+    state.textContent = empty;
+    summary.replaceChildren();
+    summary.hidden = true;
+    config.textContent = '';
+    config.hidden = true;
+    return;
+  }
+
+  const dateText = formatCollectionDate(snapshot.collected_at);
+  const { lines, sections } = snapshot.summary;
+  state.textContent = [dateText, plurality(lines, 'linha', 'linhas')].filter(Boolean).join(' · ');
+  summary.replaceChildren(...sections.map(({ name, count }) => el('li', '', name + ' · ' + count)));
+  summary.hidden = !sections.length;
+  config.textContent = snapshot.config;
+  config.hidden = false;
+}
+
+function applySshState(view, data) {
+  view.connection = data.connection;
+  if (view.connection) {
+    for (const field of Object.keys(sshSettings())) {
+      sshForm.elements[field].value = view.connection[field];
+    }
+  }
+  const platform = optionalText(view.connection?.platform);
+  const snapshot = platform === 'generic' ? null : data.snapshot;
+  showSshSnapshot(snapshot);
+  updateDeviceSshStatus(view.id, Boolean(data.connection), optionalText(snapshot?.collected_at), platform);
+}
+
+function updateDeviceSshStatus(nodeId, configured, collectedAt, platform) {
+  const node = state.nodesById.get(nodeId);
+  if (!node) return;
+  const sshPlatform = platform ?? node.ssh_platform;
+  if (node.ssh_configured === configured && node.ssh_collected_at === collectedAt && node.ssh_platform === sshPlatform) return;
+  node.ssh_configured = configured;
+  node.ssh_collected_at = collectedAt;
+  node.ssh_platform = sshPlatform;
+  renderSummary();
+  renderInspector();
+}
+
+async function openSsh(node, { fromInventory = false, mode = 'settings' } = {}) {
+  sshForm.reset();
+  sshPassword.value = '';
+  byId('ssh-device').textContent = node.name;
+  showSshSnapshot(null, '');
+  const view = { id: node.id, connection: null, ready: false, busy: false, fromInventory };
+  let hasSnapshot = false;
+  sshView = view;
+  sshDialog.showModal();
+  byId('ssh-title').focus();
+  await runSshRequest('Carregando conexão…', async () => {
+    const data = await api('/api/device/ssh?node_id=' + encodeURIComponent(view.id));
+    if (sshView !== view || !sshDialog.open) return;
+    applySshState(view, data);
+    view.ready = true;
+    hasSnapshot = Boolean(data.snapshot);
+  });
+  if (sshView !== view || !sshDialog.open || !view.connection || mode === 'settings' || view.connection.platform === 'generic') return;
+  if (mode === 'snapshot' && hasSnapshot) {
+    byId('ssh-snapshot-title').focus();
+  } else if (view.connection.auth === 'password') {
+    sshPassword.focus();
+  } else if (mode === 'collect') {
+    byId('ssh-operation-title').focus();
+    await operateSsh('collect');
+  } else {
+    sshCollect.focus();
+  }
+}
+
+async function runSshRequest(progress, request) {
+  const view = sshView;
+  if (!view || view.busy) return;
+  view.busy = true;
+  const status = byId('ssh-status');
+  status.textContent = progress;
+  showSshError();
+  updateSshControls();
+  try {
+    const message = await request(view);
+    if (sshView === view && sshDialog.open) status.textContent = message || '';
+  } catch (error) {
+    if (sshView === view && sshDialog.open) {
+      status.textContent = '';
+      showSshError(errorMessage(error));
+    }
+  } finally {
+    if (sshView === view && sshDialog.open) {
+      view.busy = false;
+      updateSshControls();
+    }
+  }
+}
+
+async function saveSsh(event) {
+  event.preventDefault();
+  if (!sshView?.ready || sshView.busy) return;
+  const settings = sshSettings();
+  sshPassword.value = '';
+  await runSshRequest('Salvando conexão…', async view => {
+    const data = await api('/api/device/ssh', 'PUT', { node_id: view.id, ...settings });
+    if (sshView === view && sshDialog.open) applySshState(view, data);
+    return 'Conexão salva.';
+  });
+}
+
+async function operateSsh(action) {
+  const view = sshView;
+  if (!view?.ready || view.busy || sshSettingsChanged(view.connection)) return;
+  const collecting = action === 'collect';
+  if (collecting && view.connection.platform === 'generic') return;
+  const password = sshPassword.value;
+  if (view.connection.auth === 'password' && !password) {
+    showSshError('Informe a senha SSH.');
+    sshPassword.focus();
+    return;
+  }
+  sshPassword.value = '';
+  await runSshRequest(collecting ? 'Lendo configuração…' : 'Testando conexão…', async () => {
+    const body = { node_id: view.id };
+    if (view.connection.auth === 'password') body.password = password;
+    const result = await api('/api/device/ssh/' + action, 'POST', body);
+    if (sshView !== view || !sshDialog.open) return;
+    if (!collecting) return result.message || 'Conexão SSH confirmada.';
+    applySshState(view, result);
+    return 'Configuração coletada.';
+  });
+}
+
+byId('open-device-console').addEventListener('click', () => {
+  const node = state.nodesById.get(state.selected);
+  if (canManageDevices() && node?.saved && node.ssh_configured && !state.saving && !state.busy) {
+    window.routerTerminal?.open(node.id, node.name);
+  }
+});
+byId('open-device-ssh').addEventListener('click', () => {
+  const node = state.nodesById.get(state.selected);
+  if (canManageDevices() && node?.saved && !state.saving && !state.busy) openSsh(node);
+});
+byId('collect-device-ssh').addEventListener('click', () => {
+  const node = state.nodesById.get(state.selected);
+  if (canManageDevices() && node?.saved && node.ssh_configured && node.ssh_platform !== 'generic' && !state.saving && !state.busy) {
+    openSsh(node, { mode: 'collect' });
+  }
+});
+byId('open-router-change').addEventListener('click', () => {
+  const node = state.nodesById.get(state.selected);
+  if (canManageDevices() && node?.saved && node.ssh_platform !== 'generic' && !state.saving && !state.busy) {
+    window.routerChange?.open(node.id, node.name);
+  }
+});
+document.addEventListener('router-configuration-applied', ({ detail }) => {
+  if (canManageDevices() && detail?.collectedAt) {
+    updateDeviceSshStatus(detail.nodeId, true, detail.collectedAt);
+  }
+});
+document.addEventListener('router-configuration-collect', ({ detail }) => {
+  const node = state.nodesById.get(detail?.nodeId);
+  if (canManageDevices() && node?.saved && !state.saving && !state.busy) {
+    openSsh(node, { fromInventory: isManagementView(), mode: 'collect' });
+  }
+});
+document.addEventListener('router-configuration-view', ({ detail }) => {
+  const node = state.nodesById.get(detail?.nodeId);
+  if (canManageDevices() && node?.saved && !state.saving && !state.busy) {
+    openSsh(node, { mode: 'snapshot' });
+  }
+});
+sshForm.addEventListener('submit', saveSsh);
+sshForm.addEventListener('input', () => {
+  byId('ssh-status').textContent = '';
+  showSshError();
+  updateSshControls();
+});
+sshTest.addEventListener('click', () => operateSsh('test'));
+sshCollect.addEventListener('click', () => operateSsh('collect'));
+sshDialog.addEventListener('close', () => {
+  if (!sshDialog.open) {
+    if (sshView?.fromInventory) {
+      const button = [...byId('inventory-rows').querySelectorAll('[data-inventory-ssh]')]
+        .find(action => action.dataset.inventorySsh === sshView.id);
+      if (button) button.focus();
+      else focusEquipmentList();
+    }
+    sshPassword.value = '';
+    sshView = null;
+  }
+});
 
 for (const close of document.querySelectorAll('[data-close]')) {
   close.addEventListener('click', () => byId(close.dataset.close).close());
@@ -1221,8 +1694,9 @@ window.addEventListener('beforeunload', event => {
 window.addEventListener('hashchange', () => {
   const view = location.hash.slice(1);
   if (view === 'mapa' || view === 'inventario') setView(view);
-  else if (!view) setView('mapa');
+  else if (!view) setView('inventario');
 });
 
+window.addEventListener('load', renderInspector, { once: true });
+setView(location.hash === '#mapa' ? 'mapa' : 'inventario');
 load(null, true);
-setView(location.hash === '#inventario' ? 'inventario' : 'mapa');
