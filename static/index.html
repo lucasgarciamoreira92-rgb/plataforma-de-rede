@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <meta name="description" content="Topologia e disponibilidade dos equipamentos da rede.">
+  <title>Gerência de rede</title>
+  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/device-config.css">
+  <script defer src="/device-config.js"></script>
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <a class="skip" href="#principal">Ir ao conteúdo</a>
+  <header class="app-bar">
+    <div class="shell app-bar-inner">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span>Gerência de rede</span>
+      </div>
+      <nav class="view-nav" aria-label="Navegação principal">
+        <a href="#mapa" id="nav-mapa" aria-current="page">Mapa</a>
+        <a href="#inventario" id="nav-inventario">Inventário</a>
+      </nav>
+      <span class="source" id="source" hidden></span>
+    </div>
+  </header>
+  <main class="shell" id="principal">
+    <header class="page-heading">
+      <div>
+        <h1 id="page-title">Mapa de rede</h1>
+        <p id="updated" class="subtle" role="status">Carregando a topologia…</p>
+      </div>
+      <div class="heading-actions">
+        <label class="map-picker" id="map-picker" hidden>
+          <span class="sr-only">Selecionar mapa</span>
+          <select id="map-selector" disabled><option>Carregando mapas…</option></select>
+        </label>
+        <button type="button" class="secondary" id="verify-zabbix" aria-haspopup="dialog" hidden>Verificar Zabbix</button>
+        <button type="button" class="primary" id="refresh" disabled>
+          <span class="icon-refresh" aria-hidden="true">↻</span> Atualizar
+        </button>
+      </div>
+    </header>
+
+    <div class="surface-note" id="error" role="alert" hidden></div>
+
+    <div class="overview" role="group" aria-label="Filtrar equipamentos por estado">
+      <button type="button" class="stat stat-all" data-filter="all" aria-pressed="true">
+        <span class="stat-label">Equipamentos</span><strong id="count-all">—</strong>
+      </button>
+      <button type="button" class="stat stat-ok" data-filter="ok" aria-pressed="false">
+        <span class="stat-label"><span aria-hidden="true" class="dot dot-ok"></span>Operacionais</span><strong id="count-ok">—</strong>
+      </button>
+      <button type="button" class="stat stat-warning" data-filter="warning" aria-pressed="false">
+        <span class="stat-label"><span aria-hidden="true" class="dot dot-warning"></span>Em alerta</span><strong id="count-warning">—</strong>
+      </button>
+      <button type="button" class="stat stat-critical" data-filter="critical" aria-pressed="false">
+        <span class="stat-label"><span aria-hidden="true" class="dot dot-critical"></span>Críticos</span><strong id="count-critical">—</strong>
+      </button>
+      <button type="button" class="stat stat-unknown" data-filter="unknown" aria-pressed="false">
+        <span class="stat-label"><span aria-hidden="true" class="dot dot-unknown"></span>Sem dados</span><strong id="count-unknown">—</strong>
+      </button>
+    </div>
+
+    <div class="filter-bar" id="filter-bar" hidden>
+      <div class="search-wrap">
+        <label for="search" class="sr-only">Buscar equipamentos</label>
+        <span class="search-icon" aria-hidden="true"></span>
+        <input id="search" type="search" placeholder="Buscar equipamento, marca ou modelo" autocomplete="off">
+      </div>
+      <label class="site-filter" id="site-filter" hidden>
+        <span>Site / POP</span>
+        <select id="site-picker"><option value="">Todos os sites e POPs</option></select>
+      </label>
+    </div>
+
+    <div class="workspace">
+      <section class="map-card" id="map-view" aria-labelledby="map-title">
+        <header class="map-bar">
+          <div class="map-heading"><h2 id="map-title">Topologia</h2><span class="link-count" id="link-count"></span></div>
+          <button type="button" class="secondary" id="edit-map" hidden>Editar mapa</button>
+        </header>
+        <div class="editor-toolbar" id="editor-toolbar" hidden>
+          <label><span class="sr-only">Nome do mapa</span><input id="map-name" type="text" maxlength="80" placeholder="Nome do mapa"></label>
+          <button type="button" class="secondary" id="add-node">Adicionar equipamento</button>
+          <button type="button" class="secondary" id="add-link">Criar conexão</button>
+          <button type="button" class="primary" id="save-layout">Salvar mapa</button>
+          <span class="editor-state" id="editor-state" role="status"></span>
+        </div>
+        <div class="viewport" id="viewport" tabindex="0" role="region" aria-label="Mapa interativo. Use as setas para mover e as teclas mais e menos para ajustar o zoom.">
+          <canvas id="edges" aria-hidden="true"></canvas>
+          <div class="world" id="world"></div>
+          <div class="viewport-message" id="viewport-message">
+            <p id="viewport-message-text">Carregando mapa…</p>
+            <button type="button" class="primary" id="empty-add" hidden>Adicionar equipamento</button>
+          </div>
+          <div class="map-controls" role="group" aria-label="Zoom do mapa" id="map-controls" hidden>
+            <button type="button" id="zoom-out" aria-label="Diminuir zoom" title="Diminuir zoom">−</button>
+            <span id="zoom-value" aria-live="polite">100%</span>
+            <button type="button" id="zoom-in" aria-label="Aumentar zoom" title="Aumentar zoom">+</button>
+            <button type="button" id="fit" aria-label="Enquadrar mapa" title="Enquadrar mapa"><span class="fit-mark" aria-hidden="true"></span></button>
+          </div>
+        </div>
+      </section>
+
+      <section class="inventory-card" id="inventory-view" aria-labelledby="inventory-title" hidden>
+        <header class="map-bar inventory-header">
+          <h2 id="inventory-title">Equipamentos cadastrados</h2>
+          <span class="result-count" id="inventory-count" role="status"></span>
+        </header>
+        <div class="inventory-table-wrap" id="inventory-table-wrap" tabindex="0" role="region" aria-label="Tabela de equipamentos" hidden>
+          <table class="inventory-table">
+            <thead><tr><th scope="col">Equipamento</th><th scope="col">Marca e modelo</th><th scope="col">Site / POP</th><th scope="col">Estado</th></tr></thead>
+            <tbody id="inventory-rows"></tbody>
+          </table>
+        </div>
+        <p class="list-state" id="inventory-state">Carregando equipamentos…</p>
+      </section>
+
+      <aside class="inspector" id="inspector" aria-label="Detalhes da rede">
+        <div id="device-list-section">
+          <header class="inspector-header">
+            <h2 id="inspector-title">Equipamentos</h2>
+            <span class="result-count" id="result-count" role="status"></span>
+          </header>
+          <ol class="device-list" id="device-list"></ol>
+          <p class="list-state" id="list-state">Carregando equipamentos…</p>
+          <details class="map-connections" id="map-connections" hidden>
+            <summary>Conexões do mapa <span id="connections-count"></span></summary>
+            <ol class="neighbor-list" id="map-link-list"></ol>
+          </details>
+        </div>
+        <p class="list-state" id="inventory-hint" hidden>Selecione um equipamento para abrir seus detalhes.</p>
+        <div id="detail-section" hidden>
+          <div class="detail-body">
+            <button type="button" class="back-button" id="close-detail">Ver equipamentos</button>
+            <h2 id="detail-title" tabindex="-1"></h2>
+            <div id="detail-meta" class="detail-meta"></div>
+            <dl class="detail-fields" id="detail-fields" hidden></dl>
+            <p id="detail-text" class="detail-text"></p>
+            <button type="button" class="primary" id="open-device-config" aria-haspopup="dialog" hidden>Configuração</button>
+            <div id="detail-actions" class="detail-actions" hidden>
+              <button type="button" class="danger" id="remove-node">Remover do mapa</button>
+            </div>
+            <section class="device-verification" aria-labelledby="device-verification-title">
+              <h3 id="device-verification-title">Verificação</h3>
+              <ul class="verification-list" id="device-verification"></ul>
+              <details class="configuration-guide" id="configuration-guide">
+                <summary>Conferir configuração no equipamento</summary>
+                <label for="guide-platform">Plataforma</label>
+                <select id="guide-platform">
+                  <option value="">Escolha a plataforma</option>
+                  <option value="routeros">MikroTik RouterOS</option>
+                  <option value="vrp">Huawei VRP</option>
+                  <option value="huawei-olt">Huawei OLT</option>
+                  <option value="fiberhome">FiberHome OLT</option>
+                  <option value="acos">A10 ACOS</option>
+                </select>
+                <p class="subtle">Roteiro manual. Compare as leituras antes e depois da alteração.</p>
+                <ul id="guide-checks" aria-live="polite"></ul>
+              </details>
+            </section>
+            <h3>Conexões</h3>
+            <ol class="neighbor-list" id="neighbor-list"></ol>
+            <p class="subtle" id="neighbor-state" hidden>Sem conexões no mapa.</p>
+          </div>
+        </div>
+        <div id="link-detail-section" hidden>
+          <div class="detail-body">
+            <button type="button" class="back-button" id="close-link-detail">Voltar</button>
+            <h2 id="link-detail-title" tabindex="-1"></h2>
+            <div class="detail-meta" id="link-detail-meta"></div>
+            <ol class="connection-points" id="link-endpoints" aria-label="Pontos da conexão"></ol>
+            <div class="link-detail-actions" id="link-detail-actions" hidden>
+              <button type="button" class="secondary" id="edit-link">Editar conexão</button>
+              <button type="button" class="danger" id="remove-link">Remover conexão</button>
+            </div>
+          </div>
+        </div>
+      </aside>
+    </div>
+  </main>
+  <dialog id="diagnostics-dialog" class="diagnostics-dialog" aria-labelledby="diagnostics-title">
+    <header class="dialog-header">
+      <h2 id="diagnostics-title">Verificação do Zabbix</h2>
+      <button type="button" class="dialog-close" data-close="diagnostics-dialog" aria-label="Fechar">×</button>
+    </header>
+    <div class="diagnostics-body">
+      <p class="diagnostics-status subtle" id="diagnostics-status" role="status"></p>
+      <p class="diagnostics-error" id="diagnostics-error" role="alert" hidden></p>
+      <ul class="verification-list" id="diagnostics-checks" aria-label="Etapas da verificação"></ul>
+    </div>
+    <footer class="dialog-footer">
+      <button type="button" class="secondary" data-close="diagnostics-dialog">Fechar</button>
+      <button type="button" class="primary" id="diagnostics-refresh">Verificar novamente</button>
+    </footer>
+  </dialog>
+  <dialog id="node-dialog" aria-labelledby="node-dialog-title">
+    <form id="node-form">
+      <header class="dialog-header"><h2 id="node-dialog-title">Adicionar equipamento</h2><button type="button" class="dialog-close" data-close="node-dialog" aria-label="Fechar">×</button></header>
+      <fieldset class="origin-fields" id="origin-fields">
+        <legend>Origem</legend>
+        <label><input type="radio" name="origin" value="zabbix"> Zabbix</label>
+        <label><input type="radio" name="origin" value="manual" checked> Manual</label>
+      </fieldset>
+      <div class="form-fields" id="host-fields">
+        <label>Equipamento<select id="host-select" disabled><option>Carregando equipamentos…</option></select></label>
+        <p id="host-status" class="subtle" aria-live="polite"></p>
+      </div>
+      <div class="form-fields" id="manual-fields" hidden>
+        <label>Nome<input id="manual-name" maxlength="80" autocomplete="off"></label>
+        <label>Tipo<input id="manual-type" maxlength="50"></label>
+        <label>Observação <span class="subtle">(opcional)</span><textarea id="manual-detail" maxlength="300" rows="2"></textarea></label>
+      </div>
+      <p id="node-form-error" class="form-error" role="alert" hidden></p>
+      <footer class="dialog-footer"><button type="button" class="secondary" data-close="node-dialog">Cancelar</button><button type="submit" class="primary" id="confirm-node">Adicionar</button></footer>
+    </form>
+  </dialog>
+  <dialog id="link-dialog" aria-labelledby="link-dialog-title">
+    <form id="link-form">
+      <header class="dialog-header"><h2 id="link-dialog-title">Criar conexão</h2><button type="button" class="dialog-close" data-close="link-dialog" aria-label="Fechar">×</button></header>
+      <div class="form-fields">
+        <label>Origem<select id="link-from" required></select></label>
+        <label>Porta de origem <span class="subtle">(opcional)</span><input id="link-from-port" maxlength="80" autocomplete="off"></label>
+        <label>Destino<select id="link-to" required></select></label>
+        <label>Porta de destino <span class="subtle">(opcional)</span><input id="link-to-port" maxlength="80" autocomplete="off"></label>
+        <label>Nome da conexão <span class="subtle">(opcional)</span><input id="link-label" maxlength="80" autocomplete="off"></label>
+      </div>
+      <p id="link-form-error" class="form-error" role="alert" hidden></p>
+      <footer class="dialog-footer"><button type="button" class="secondary" data-close="link-dialog">Cancelar</button><button type="submit" class="primary" id="confirm-link">Criar conexão</button></footer>
+    </form>
+  </dialog>
+</body>
+</html>
