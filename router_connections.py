@@ -12,6 +12,7 @@ from time import monotonic
 
 from device_config import write_json_atomic
 from router_changes import apply_change, change_options, change_state_digest, plan_change
+from router_passwords import PasswordStoreError, password_store
 from router_snapshot import build_snapshot
 from router_ssh import (
     COLLECTION_PLATFORMS, SUPPORTED_PLATFORMS, RouterHostKeyUnknown, RouterSSHError,
@@ -35,6 +36,14 @@ class RouterConnectionMissing(RouterConnectionError):
 
 class RouterConnectionConflict(RouterConnectionError):
     """Another action is in progress or the settings changed during an action."""
+
+
+class RouterPasswordRequired(RouterConnectionError):
+    """The operation requires an explicitly entered password."""
+
+
+def valid_password(value):
+    return isinstance(value, str) and 1 <= len(value) <= 1024 and "\0" not in value
 
 
 def normalize_connection(request):
@@ -89,6 +98,10 @@ class RouterConnectionStore:
     def __init__(self, directory, layout):
         self.directory = directory
         self.layout = layout
+        try:
+            self.passwords = password_store(directory.parent)
+        except PasswordStoreError:
+            self.passwords = None
         self.lock = threading.Lock()
         self.active = {}
         self.previews = {}
@@ -127,11 +140,29 @@ class RouterConnectionStore:
         return {"connection": connection, "snapshot": snapshot, "revision": revision}
 
     @staticmethod
-    def _view(record):
+    def _password_account(node_id, connection):
+        if not connection or connection["auth"] != "password" or not connection["fingerprint"]:
+            return None
+        identity = [node_id, connection["host"], connection["port"], connection["username"], connection["fingerprint"]]
+        return sha256(json.dumps(identity, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def _password_flags(self, node_id, connection):
+        account = self._password_account(node_id, connection)
+        available = self.passwords is not None
+        saved = False
+        if available and account:
+            try:
+                saved = self.passwords.has(account)
+            except PasswordStoreError:
+                pass
+        return {"can_remember_password": available, "password_saved": saved}
+
+    def _view(self, node_id, record):
+        connection = record["connection"]
         snapshot = record["snapshot"]
         if snapshot is not None:
             snapshot = {key: snapshot[key] for key in ("collected_at", "config", "summary")}
-        return {"connection": record["connection"], "snapshot": snapshot}
+        return {"connection": connection, "snapshot": snapshot, **self._password_flags(node_id, connection)}
 
     def statuses(self, node_ids):
         """Refresh small inventory summaries without repeatedly loading configuration text."""
@@ -162,7 +193,8 @@ class RouterConnectionStore:
     def get(self, node_id):
         with self.lock:
             self._require_device(node_id)
-            return self._view(self._load(node_id))
+            record = self._load(node_id)
+        return self._view(node_id, record)
 
     def save(self, node_id, request):
         connection = normalize_connection(request)
@@ -181,7 +213,10 @@ class RouterConnectionStore:
                 record = {"connection": connection, "snapshot": None, "revision": uuid.uuid4().hex}
                 self._store(node_id, record)
                 self.host_key_offers.pop(node_id, None)
-            return self._view(record)
+                previous_account = self._password_account(node_id, previous)
+                if previous_account != self._password_account(node_id, connection):
+                    self._discard_password(previous_account)
+        return self._view(node_id, record)
 
     def offer_host_key(self, node_id, error):
         """Bind a key observed during the reserved connection to its current settings."""
@@ -219,7 +254,7 @@ class RouterConnectionStore:
                       "snapshot": None, "revision": uuid.uuid4().hex}
             self._store(node_id, record)
             self.host_key_offers.pop(node_id, None)
-            return self._view(record)
+        return self._view(node_id, record)
 
     def forget_host_key(self, node_id):
         with self.lock:
@@ -234,8 +269,43 @@ class RouterConnectionStore:
                 record = {"connection": {**connection, "fingerprint": None},
                           "snapshot": None, "revision": uuid.uuid4().hex}
                 self._store(node_id, record)
+                self._discard_password(self._password_account(node_id, connection))
             self.host_key_offers.pop(node_id, None)
-            return self._view(record)
+        return self._view(node_id, record)
+
+    def _discard_password(self, account):
+        if self.passwords is not None and account:
+            try:
+                self.passwords.delete(account)
+            except PasswordStoreError:
+                # Credentials for the old identity remain out of scope for the new connection.
+                pass
+
+    def forget_password(self, node_id):
+        with self.lock:
+            self._require_device(node_id)
+            record = self._load(node_id)
+            if node_id in self.active:
+                raise RouterConnectionConflict("Encerre a sessão SSH antes de esquecer a senha.")
+            account = self._password_account(node_id, record["connection"])
+            if self.passwords is not None and account:
+                self.passwords.delete(account)
+        return self._view(node_id, record)
+
+    def remember_authenticated_password(self, node_id, password, enabled):
+        if enabled is not True or not valid_password(password):
+            return None
+        with self.lock:
+            connection = self._load(node_id)["connection"]
+            account = self._password_account(node_id, connection)
+        if account:
+            if self.passwords is None:
+                return "O armazenamento de senha nas Chaves do macOS está indisponível."
+            try:
+                self.passwords.set(account, password)
+            except PasswordStoreError as error:
+                return str(error)
+        return None
 
     def _store(self, node_id, record):
         write_json_atomic(self._path(node_id), record)
@@ -249,23 +319,38 @@ class RouterConnectionStore:
         if connection is None:
             raise RouterConnectionMissing("Salve os dados da conexão SSH primeiro.")
         if connection["auth"] == "password":
-            if not isinstance(password, str) or not 1 <= len(password) <= 1024 or "\0" in password:
-                raise RouterConnectionError("Informe a senha SSH para esta operação.")
+            if password not in (None, "") and not valid_password(password):
+                raise RouterPasswordRequired("Informe a senha SSH para esta operação.")
         else:
             password = None
         target = self._target(connection)
         if node_id in self.active or target in self.active.values() or len(self.active) >= 4:
             raise RouterConnectionConflict("Já há uma operação SSH em andamento. Aguarde e tente novamente.")
         settings = {key: value for key, value in connection.items() if key != "auth"}
-        return {**settings, "password": password}
+        return {**settings, "password": password or None}
+
+    def _resolve_password(self, node_id, connection, settings):
+        if connection["auth"] != "password" or settings["password"] is not None:
+            return
+        account = self._password_account(node_id, connection)
+        saved = None
+        if self.passwords is not None and account:
+            try:
+                saved = self.passwords.get(account)
+            except PasswordStoreError as error:
+                raise RouterPasswordRequired("Não foi possível recuperar a senha das Chaves. Digite a senha SSH.") from error
+        if not valid_password(saved):
+            raise RouterPasswordRequired("Informe a senha SSH para esta operação.")
+        settings["password"] = saved
 
     def terminal_options(self, node_id):
         with self.lock:
             self._require_device(node_id)
             connection = self._load(node_id)["connection"]
-            return {"configured": connection is not None,
-                    "auth": connection["auth"] if connection else None,
-                    "platform": connection["platform"] if connection else None}
+        return {"configured": connection is not None,
+                "auth": connection["auth"] if connection else None,
+                "platform": connection["platform"] if connection else None,
+                **self._password_flags(node_id, connection)}
 
     def reserve_terminal(self, node_id, password):
         with self.lock:
@@ -273,7 +358,12 @@ class RouterConnectionStore:
             connection = self._load(node_id)["connection"]
             settings = self._operation_settings(node_id, connection, password)
             self.active[node_id] = self._target(settings)
-            return settings
+        try:
+            self._resolve_password(node_id, connection, settings)
+        except BaseException:
+            self.release_terminal(node_id)
+            raise
+        return settings
 
     def release_terminal(self, node_id):
         with self.lock:
@@ -294,18 +384,25 @@ class RouterConnectionStore:
             record["snapshot"] = snapshot
             self._store(node_id, record)
 
-    def perform(self, node_id, password, *, collect):
+    def perform(self, node_id, password, *, collect, remember_password=False):
         with self.lock:
             self._require_device(node_id)
             record = self._load(node_id)
-            settings = self._operation_settings(node_id, record["connection"], password)
+            connection = record["connection"]
+            settings = self._operation_settings(node_id, connection, password)
             self.active[node_id] = self._target(settings)
         try:
+            self._resolve_password(node_id, connection, settings)
             if collect:
                 self._record_snapshot(node_id, record, collect_config(**settings))
-                return self._view(record)
-            test_connection(**settings)
-            return {"message": "Conexão SSH autenticada."}
+            else:
+                test_connection(**settings)
+            warning = self.remember_authenticated_password(node_id, password, remember_password)
+            result = (self._view(node_id, record) if collect else
+                      {"message": "Conexão SSH autenticada.", **self._password_flags(node_id, connection)})
+            if warning:
+                result["warning"] = warning
+            return result
         except RouterHostKeyUnknown as error:
             error.confirmation = self.offer_host_key(node_id, error)
             raise
@@ -334,7 +431,8 @@ class RouterConnectionStore:
     def options(self, node_id):
         with self.lock:
             self._require_device(node_id)
-            return self._change_options(self._load(node_id))
+            record = self._load(node_id)
+        return {**self._change_options(record), **self._password_flags(node_id, record["connection"])}
 
     def preview(self, node_id, request):
         with self.lock:
@@ -367,9 +465,11 @@ class RouterConnectionStore:
                     or preview["revision"] != record["revision"]):
                 raise RouterConnectionConflict("A prévia expirou ou a conexão mudou. Revise a alteração novamente.")
             settings = self._operation_settings(node_id, record["connection"], password)
-            self.previews.pop(token)
             self.active[node_id] = self._target(settings)
         try:
+            self._resolve_password(node_id, record["connection"], settings)
+            with self.lock:
+                self.previews.pop(token, None)
             updated = apply_change(**settings, plan=preview["plan"])
             try:
                 self._record_snapshot(node_id, record, updated)
@@ -379,7 +479,7 @@ class RouterConnectionStore:
                     "O equipamento confirmou a alteração, mas a leitura local não foi atualizada. Leia a configuração antes de tentar novamente.",
                 ) from error
             return {"message": "Alteração aplicada e confirmada na configuração em execução.",
-                    "options": self._change_options(record)}
+                    "options": {**self._change_options(record), **self._password_flags(node_id, record["connection"])}}
         finally:
             with self.lock:
                 self.active.pop(node_id)

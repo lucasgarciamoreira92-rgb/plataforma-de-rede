@@ -18,7 +18,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from device_config import DeviceConfigConflict, DeviceConfigError, DeviceConfigNotFound, DeviceConfigStore, write_json_atomic
 from router_changes import RouterChangeError
-from router_connections import RouterConnectionConflict, RouterConnectionError, RouterConnectionMissing, RouterConnectionStore
+from router_connections import (
+    RouterConnectionConflict, RouterConnectionError, RouterConnectionMissing, RouterConnectionStore,
+    RouterPasswordRequired,
+)
+from router_passwords import PasswordStoreError
 from router_ssh import RouterHostKeyUnknown, RouterSSHError
 from router_terminal import RouterTerminalStore, TerminalNotFound, TerminalRequestError
 from zabbix_source import ZabbixError, ZabbixSource, check_result, pending_diagnostics
@@ -420,18 +424,25 @@ class MapHandler(BaseHTTPRequestHandler):
                 self.json(store.trust_host_key(node_id, body.get("token")))
             elif operation == "forget-key":
                 self.json(store.forget_host_key(node_id))
+            elif operation == "forget-password":
+                self.json(store.forget_password(node_id))
             elif operation == "preview":
                 self.json(store.preview(node_id, body))
             elif operation == "apply":
                 self.json(store.apply(node_id, body.get("token"), body.get("password")))
             else:
-                self.json(store.perform(node_id, body.get("password"), collect=operation == "collect"))
+                self.json(store.perform(node_id, body.get("password"), collect=operation == "collect",
+                                        remember_password=body.get("remember_password")))
         except RouterConnectionMissing as error:
             self.error(str(error), 404)
         except RouterConnectionConflict as error:
             self.error(str(error), 409)
+        except RouterPasswordRequired as error:
+            self.json({"error": str(error), "code": "password_required"}, 400)
         except (LayoutError, RouterConnectionError, RouterChangeError) as error:
             self.error(str(error), 400)
+        except PasswordStoreError as error:
+            self.error(str(error), 503)
         except RouterSSHError as error:
             self.ssh_error(error)
         except OSError:
@@ -473,11 +484,12 @@ class MapHandler(BaseHTTPRequestHandler):
                 return
             if operation == "open":
                 node_id = identifier(body.get("node_id"), "Equipamento")
-                token = terminals.open(node_id, body.get("password"), body.get("cols"), body.get("rows"))
+                session = terminals.open(node_id, body.get("password"), body.get("cols"), body.get("rows"),
+                                         remember_password=body.get("remember_password"))
                 try:
-                    self.json({"session_id": token}, 201)
+                    self.json(session, 201)
                 except ConnectionError:
-                    terminals.close(token)
+                    terminals.close(session["session_id"])
                 return
             token = body.get("session_id")
             if operation == "input":
@@ -491,6 +503,8 @@ class MapHandler(BaseHTTPRequestHandler):
             self.error(str(error), 404)
         except RouterConnectionConflict as error:
             self.error(str(error), 409)
+        except RouterPasswordRequired as error:
+            self.json({"error": str(error), "code": "password_required"}, 400)
         except (LayoutError, RouterConnectionError, TerminalRequestError) as error:
             self.error(str(error), 400)
         except RouterSSHError as error:
@@ -585,6 +599,8 @@ class MapHandler(BaseHTTPRequestHandler):
             self.router_operation("trust")
         elif route == f"{SSH_ROUTE}/forget-key":
             self.router_operation("forget-key")
+        elif route == f"{SSH_ROUTE}/forget-password":
+            self.router_operation("forget-password")
         elif route == f"{CHANGE_ROUTE}/preview":
             self.router_operation("preview")
         elif route == f"{CHANGE_ROUTE}/apply":

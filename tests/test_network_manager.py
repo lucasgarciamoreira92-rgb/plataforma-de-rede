@@ -10,6 +10,7 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 from router_connections import RouterConnectionStore
+from router_passwords import PasswordStoreError
 from router_ssh import RouterHostKeyUnknown, RouterSSHError
 from server import LayoutStore, LocalServer, NetworkMap, TERMINAL_ROUTE
 
@@ -59,6 +60,23 @@ class SimulatedTerminal:
         self.disconnected.set()
 
 
+class SimulatedKeychain:
+    def __init__(self):
+        self.items = {}
+
+    def has(self, account):
+        return account in self.items
+
+    def get(self, account):
+        return self.items.get(account)
+
+    def set(self, account, password):
+        self.items[account] = password
+
+    def delete(self, account):
+        self.items.pop(account, None)
+
+
 class NetworkManagerTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -71,8 +89,9 @@ class NetworkManagerTest(unittest.TestCase):
             "links": [{"id": "link", "from": "first", "to": "second"}],
         })
         self.ssh_directory = path / "ssh"
-        router_connections = RouterConnectionStore(self.ssh_directory, layout)
-        server = LocalServer(0, NetworkMap(None, layout, router_connections=router_connections))
+        with patch("router_connections.password_store", return_value=None):
+            self.connections = RouterConnectionStore(self.ssh_directory, layout)
+        server = LocalServer(0, NetworkMap(None, layout, router_connections=self.connections))
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
         self.addCleanup(server.server_close)
@@ -179,7 +198,8 @@ class NetworkManagerTest(unittest.TestCase):
         self.assertFalse(info["configured"])
         self.configure_and_collect()
         _, info = self.request(TERMINAL_ROUTE + "?node_id=first")
-        self.assertEqual(info, {"configured": True, "auth": "password", "platform": "routeros"})
+        self.assertEqual(info, {"configured": True, "auth": "password", "platform": "routeros",
+                                "can_remember_password": False, "password_saved": False})
         self.assertEqual(self.request(TERMINAL_ROUTE + "/open", "POST",
                                       {"node_id": "first", "cols": 100, "rows": 34})[0], 400)
 
@@ -334,6 +354,93 @@ class NetworkManagerTest(unittest.TestCase):
         self.assertIsNotNone(collected["snapshot"])
         self.assertIsNone(collect.call_args_list[0].kwargs["fingerprint"])
         self.assertEqual(collect.call_args_list[1].kwargs["fingerprint"], HOST_FINGERPRINT)
+
+    def test_keychain_login_requires_opt_in_and_successful_authentication(self):
+        keychain = SimulatedKeychain()
+        self.connections.passwords = keychain
+        route = "/api/device/ssh"
+        settings = self.connection_settings()
+        _, before = self.request(route, "PUT", {**settings, "fingerprint": HOST_FINGERPRINT})
+        self.assertTrue(before["can_remember_password"])
+        self.assertFalse(before["password_saved"])
+        login = {"node_id": "first", "cols": 100, "rows": 30, "password": "temporary-pass"}
+        with patch("router_terminal.open_terminal", return_value=SimulatedTerminal()):
+            status, session = self.request(TERMINAL_ROUTE + "/open", "POST", login)
+            self.assertEqual(status, 201)
+            self.assertEqual(self.request(TERMINAL_ROUTE + "/close", "POST", session)[0], 200)
+        self.assertEqual(keychain.items, {})
+        with patch("router_terminal.open_terminal",
+                   side_effect=RouterSSHError("authentication_failed", "Credencial recusada.")):
+            status, _ = self.request(TERMINAL_ROUTE + "/open", "POST", {**login, "remember_password": True})
+        self.assertEqual(status, 502)
+        self.assertEqual(keychain.items, {})
+
+        with patch("router_terminal.open_terminal", side_effect=[SimulatedTerminal(), SimulatedTerminal()]) as open:
+            status, session = self.request(TERMINAL_ROUTE + "/open", "POST", {**login, "remember_password": True})
+            self.assertEqual(status, 201)
+            self.assertEqual(self.request(TERMINAL_ROUTE + "/close", "POST", session)[0], 200)
+            _, flags = self.request(TERMINAL_ROUTE + "?node_id=first")
+            self.assertTrue(flags["password_saved"])
+            status, session = self.request(TERMINAL_ROUTE + "/open", "POST", {
+                "node_id": "first", "cols": 100, "rows": 30,
+            })
+            self.assertEqual(status, 201)
+            self.assertEqual(open.call_args.kwargs["password"], "temporary-pass")
+            self.assertEqual(self.request(TERMINAL_ROUTE + "/close", "POST", session)[0], 200)
+        saved_settings = next(self.ssh_directory.glob("*.json")).read_text(encoding="utf-8")
+        self.assertNotIn("temporary-pass", saved_settings)
+
+        _, different = self.request(route, "PUT", {**settings, "username": "somebody-else"})
+        self.assertFalse(different["password_saved"])
+        status, result = self.request(TERMINAL_ROUTE + "/open", "POST", {
+            "node_id": "first", "cols": 100, "rows": 30,
+        })
+        self.assertEqual((status, result["code"]), (400, "password_required"))
+        self.assertEqual(keychain.items, {})
+
+    def test_saved_password_is_usable_for_collection_and_changes_and_can_be_forgotten(self):
+        keychain = SimulatedKeychain()
+        self.connections.passwords = keychain
+        self.configure_and_collect()
+        route = "/api/device/ssh"
+        node = {"node_id": "first"}
+        with patch("router_connections.test_connection"):
+            status, result = self.request(route + "/test", "POST", {
+                **node, "password": "fixture-login", "remember_password": True,
+            })
+        self.assertEqual(status, 200)
+        self.assertTrue(result["password_saved"])
+
+        with patch("router_connections.collect_config", return_value=CURRENT_CONFIG) as collect:
+            status, _ = self.request(route + "/collect", "POST", node)
+            self.assertEqual(status, 200)
+            self.assertEqual(collect.call_args.kwargs["password"], "fixture-login")
+        _, options = self.request("/api/device/changes?node_id=first")
+        self.assertTrue(options["password_saved"])
+        token = self.preview_ip()
+        with patch("router_connections.apply_change", return_value=UPDATED_CONFIG) as apply:
+            status, _ = self.request("/api/device/changes/apply", "POST", {**node, "token": token})
+            self.assertEqual(status, 200)
+            self.assertEqual(apply.call_args.kwargs["password"], "fixture-login")
+        status, result = self.request(route + "/forget-password", "POST", node)
+        self.assertEqual(status, 200)
+        self.assertFalse(result["password_saved"])
+        self.assertEqual(keychain.items, {})
+
+    def test_keychain_access_denial_keeps_authenticated_terminal_open(self):
+        keychain = SimulatedKeychain()
+        self.connections.passwords = keychain
+        self.configure_and_collect()
+        body = {"node_id": "first", "cols": 100, "rows": 30, "password": "fixture-login",
+                "remember_password": True}
+        with patch("router_terminal.open_terminal", return_value=SimulatedTerminal()), patch.object(
+            keychain, "set", side_effect=PasswordStoreError("As Chaves recusaram o acesso.")
+        ):
+            status, session = self.request(TERMINAL_ROUTE + "/open", "POST", body)
+        self.assertEqual(status, 201)
+        self.assertEqual(session["warning"], "As Chaves recusaram o acesso.")
+        self.assertEqual(self.request(TERMINAL_ROUTE + "/close", "POST", session)[0], 200)
+        self.assertEqual(keychain.items, {})
 
 
 if __name__ == "__main__":

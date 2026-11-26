@@ -23,9 +23,15 @@
     <div class="router-terminal-body">
       <div class="router-terminal-toolbar">
         <form class="router-terminal-login form-fields" autocomplete="off" hidden>
-          <label for="router-terminal-password" hidden>Senha SSH
+          <div class="router-terminal-password-field" hidden>
+            <label for="router-terminal-password">Senha SSH</label>
             <input id="router-terminal-password" name="password" type="password" maxlength="1024"
-              autocomplete="new-password">
+              autocomplete="new-password" aria-describedby="router-terminal-password-hint">
+            <span class="subtle" id="router-terminal-password-hint" hidden></span>
+          </div>
+          <label class="router-terminal-remember" hidden>
+            <input type="checkbox" name="remember_password">
+            <span>Lembrar senha neste Mac</span>
           </label>
           <button type="submit" class="primary">Conectar</button>
         </form>
@@ -46,6 +52,8 @@
   const close = find('.dialog-close');
   const login = find('.router-terminal-login');
   const password = login.elements.password;
+  const remember = login.elements.remember_password;
+  const passwordHint = find('#router-terminal-password-hint');
   const connect = login.querySelector('button');
   const disconnect = find('#router-terminal-disconnect');
   const focus = find('#router-terminal-focus');
@@ -82,13 +90,24 @@
     return result;
   }
 
+  function updateRememberControl(current) {
+    const canRemember = current.details?.auth === 'password' && current.details.can_remember_password === true;
+    remember.closest('label').hidden = !canRemember;
+    remember.disabled = !canRemember || current.connecting || !password.value;
+    if (remember.disabled) remember.checked = false;
+  }
+
   function render(current) {
     const active = Boolean(current.session);
     const passwordAuth = current.details?.auth === 'password';
+    const saved = passwordAuth && current.details.password_saved === true;
     login.hidden = !current.details?.configured || active || !current.terminal;
-    password.closest('label').hidden = !passwordAuth;
-    password.required = passwordAuth;
+    password.closest('.router-terminal-password-field').hidden = !passwordAuth;
+    password.required = passwordAuth && !saved;
     password.disabled = !passwordAuth || current.connecting;
+    passwordHint.hidden = !saved;
+    passwordHint.textContent = saved ? 'Deixe em branco para usar a senha salva neste Mac.' : '';
+    updateRememberControl(current);
     connect.disabled = current.connecting;
     disconnect.hidden = !active;
     focus.hidden = !active;
@@ -129,8 +148,10 @@
     if (!previous) return;
     view = null;
     password.value = '';
+    remember.checked = false;
     previous.initialConnect = null;
     previous.pendingPassword = undefined;
+    previous.pendingRemember = false;
     release(previous, { keepalive });
     previous.metadata?.abort();
     previous.observer?.disconnect();
@@ -300,9 +321,11 @@
       current.message = details.configured ? '' : 'Cadastre a conexão SSH para abrir o terminal.';
       render(current);
       const start = current.initialConnect &&
-        (details.auth !== 'password' || current.initialConnect.password);
+        (details.auth !== 'password' || current.initialConnect.password || details.password_saved === true);
       if (details.configured && start) {
         current.pendingPassword = details.auth === 'password' ? current.initialConnect.password : undefined;
+        current.pendingRemember = Boolean(current.pendingPassword && current.initialConnect.rememberPassword === true &&
+          details.can_remember_password === true);
         current.initialConnect = null;
         startConnection(current);
         return;
@@ -324,7 +347,11 @@
   async function startConnection(current) {
     const { cols, rows } = current.terminal;
     const body = { node_id: current.nodeId, cols, rows };
-    const open = () => request('/open', { body: { ...body, password: current.pendingPassword } });
+    const open = () => request('/open', { body: {
+      ...body, password: current.pendingPassword || undefined,
+      remember_password: current.pendingRemember ? true : undefined
+    } });
+    let retryWithPassword = false;
     current.connecting = true;
     current.message = 'Abrindo a sessão SSH…';
     current.error = '';
@@ -363,7 +390,10 @@
       current.session = session;
       current.terminal.reset();
       current.terminal.options.disableStdin = false;
-      current.message = 'Sessão SSH ativa. Ctrl+Shift+F6 volta aos controles.';
+      const warning = typeof result.warning === 'string' ? result.warning : '';
+      if (typeof result.password_saved === 'boolean') current.details.password_saved = result.password_saved;
+      else if (current.pendingRemember && !warning) current.details.password_saved = true;
+      current.message = ['Sessão SSH ativa. Ctrl+Shift+F6 volta aos controles.', warning].filter(Boolean).join(' ');
       render(current);
       fit(current);
       current.terminal.focus();
@@ -373,12 +403,19 @@
       release(current);
       current.message = '';
       current.error = error.message;
+      retryWithPassword = current.details.auth === 'password' &&
+        ['password_required', 'authentication_failed'].includes(error.code);
+      if (error.code === 'password_required') current.details.password_saved = false;
+      if (retryWithPassword && current.details.password_saved && !current.pendingPassword) {
+        current.error += ' Digite a senha SSH para tentar novamente.';
+      }
     } finally {
       current.pendingPassword = undefined;
+      current.pendingRemember = false;
       current.connecting = false;
       if (attached(current)) {
         render(current);
-        if (current.error) errorBox.focus();
+        if (current.error && !retryWithPassword) errorBox.focus();
         else if (!current.session) (current.details.auth === 'password' ? password : connect).focus();
       }
     }
@@ -389,8 +426,13 @@
     const current = view;
     if (!current || current.connecting || current.session || !current.terminal) return;
     current.pendingPassword = current.details.auth === 'password' ? password.value : undefined;
+    current.pendingRemember = Boolean(current.pendingPassword && !remember.disabled && remember.checked);
     password.value = '';
+    remember.checked = false;
     startConnection(current);
+  });
+  password.addEventListener('input', () => {
+    if (view) updateRememberControl(view);
   });
 
   disconnect.addEventListener('click', async () => {
@@ -432,12 +474,12 @@
   });
 
   window.routerTerminal = {
-    open(nodeId, name, { password: initialPassword, connect: connectOnOpen } = {}) {
+    open(nodeId, name, { password: initialPassword, connect: connectOnOpen, rememberPassword } = {}) {
       if (dialog.open) return;
       dispose(true);
       view = { nodeId, name, details: null, session: null, terminal: null, connecting: false,
-        initialConnect: connectOnOpen ? { password: initialPassword } : null,
-        pendingPassword: undefined, loadFailed: false, message: '', error: '' };
+        initialConnect: connectOnOpen === true ? { password: initialPassword, rememberPassword } : null,
+        pendingPassword: undefined, pendingRemember: false, loadFailed: false, message: '', error: '' };
       render(view);
       dialog.showModal();
       find('#router-terminal-title').focus();

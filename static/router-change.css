@@ -22,7 +22,7 @@
 .router-change-body .form-fields { padding: 0; }
 .router-change-field { display: grid; gap: 4px; font-size: .875rem; font-weight: 650; }
 .router-change-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-#router-change-address-hint { font-weight: 400; }
+#router-change-address-hint, #router-change-password-hint { font-weight: 400; }
 #router-change-inventory {
   margin-top: 14px;
   border: 1px solid var(--border);

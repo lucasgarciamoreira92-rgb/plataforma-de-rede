@@ -45,14 +45,18 @@ na ficha.
 
 Use uma conta com permissões para as operações que pretende fazer. **Testar conexão**
 confere a autenticação e **Ler configuração** consulta e resume a configuração
-disponível. A senha é usada apenas durante a operação.
+disponível.
+
+No Mac, marque **Lembrar senha neste Mac** antes de conectar ou testar com uma
+senha. Após a autenticação, a plataforma guarda a credencial nas Chaves do macOS
+para reusar no mesmo equipamento. Você pode digitar uma nova senha quando precisar
+substituí-la ou usar **Esquecer senha salva** na ficha da conexão.
 O computador que roda a plataforma precisa alcançar a rede de gerência do equipamento.
 
 A coleta oferece perfis para MikroTik RouterOS, Huawei VRP e Huawei OLT. Ela preserva a
 última leitura bem-sucedida da conexão em `.data/router-ssh/` e tenta ocultar linhas que
 contêm credenciais em formatos conhecidos. A configuração pode conter dados internos
-da rede. Os números do resumo contam entradas da configuração coletada. As senhas
-digitadas para autenticação são usadas em memória durante a operação.
+da rede. Os números do resumo contam entradas da configuração coletada.
 
 O aplicativo usa a pasta `.data` ao lado do código para guardar o mapa e as conexões.
 Preserve essa pasta ao atualizar uma instalação existente.

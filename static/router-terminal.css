@@ -27,6 +27,20 @@
 }
 .router-terminal-login.form-fields { margin: 0; padding: 0; }
 .router-terminal-login input { min-width: 0; }
+.router-terminal-password-field { display: grid; gap: 4px; font-size: .875rem; font-weight: 650; }
+#router-terminal-password-hint { font-weight: 400; }
+.router-terminal-login > .router-terminal-remember {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 42px;
+}
+.router-terminal-remember input[type="checkbox"] {
+  width: 1rem;
+  min-height: 1rem;
+  margin: 0;
+  accent-color: var(--blue);
+}
 .router-terminal-toolbar { margin-bottom: 8px; }
 #router-terminal-status, #router-terminal-error { margin-bottom: 8px; }
 #router-terminal-status:empty { margin-bottom: 0; }

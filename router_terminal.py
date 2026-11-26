@@ -160,7 +160,7 @@ class RouterTerminalStore:
             if ended_at < expired or index < len(ended) - ENDED_LIMIT:
                 self.sessions.pop(token)
 
-    def open(self, node_id, password, cols, rows):
+    def open(self, node_id, password, cols, rows, *, remember_password=False):
         cols, rows = terminal_size(cols, rows)
         with self.lock:
             if self.stopped:
@@ -170,11 +170,15 @@ class RouterTerminalStore:
         def release():
             self.connections.release_terminal(node_id)
 
+        channel = None
         try:
             channel = open_terminal(**settings, cols=cols, rows=rows)
+            warning = self.connections.remember_authenticated_password(node_id, password, remember_password)
         except BaseException as error:
             try:
-                if isinstance(error, RouterHostKeyUnknown):
+                if channel is not None:
+                    channel.close()
+                elif isinstance(error, RouterHostKeyUnknown):
                     error.confirmation = self.connections.offer_host_key(node_id, error)
             finally:
                 release()
@@ -192,7 +196,7 @@ class RouterTerminalStore:
         except RuntimeError:
             self.close(token)
             raise TerminalRequestError("Não foi possível iniciar a leitura do console SSH.") from None
-        return token
+        return {"session_id": token, **({"warning": warning} if warning else {})}
 
     def _session(self, token):
         if not isinstance(token, str) or not SESSION_ID.fullmatch(token):

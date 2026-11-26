@@ -260,8 +260,15 @@
         </label>
         <label id="ssh-password-label">Senha SSH
           <input type="password" id="ssh-password" maxlength="1024" autocomplete="new-password" aria-describedby="ssh-password-hint">
-          <span class="subtle" id="ssh-password-hint">A senha é usada uma vez e não é salva.</span>
+          <span class="subtle" id="ssh-password-hint"></span>
         </label>
+        <div class="ssh-password-preferences" id="ssh-password-preferences" hidden>
+          <label class="ssh-remember-label" id="ssh-remember-label" hidden>
+            <input type="checkbox" id="ssh-remember-password">
+            Lembrar senha neste Mac
+          </label>
+          <button type="button" class="secondary" id="ssh-forget-password" hidden>Esquecer senha salva</button>
+        </div>
       </fieldset>
       <div class="ssh-save">
         <div class="ssh-actions">

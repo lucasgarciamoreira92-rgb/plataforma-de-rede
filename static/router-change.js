@@ -60,9 +60,12 @@
         <h3 id="router-change-review-title" tabindex="-1">Revisão da alteração</h3>
         <p id="router-change-review-message" class="subtle" hidden></p>
         <div class="router-change-comparison"></div>
-        <label id="router-change-password-label" hidden>Senha SSH
-          <input name="password" type="password" maxlength="1024" autocomplete="new-password">
-        </label>
+        <div class="router-change-field" id="router-change-password-field" hidden>
+          <label for="router-change-password">Senha SSH</label>
+          <input id="router-change-password" name="password" type="password" maxlength="1024" autocomplete="new-password"
+            aria-describedby="router-change-password-hint">
+          <span id="router-change-password-hint" class="subtle" hidden></span>
+        </div>
         <div class="router-change-actions">
           <button type="button" class="secondary" id="router-change-back">Voltar à edição</button>
           <button type="submit" class="primary">Aplicar no equipamento</button>
@@ -87,6 +90,7 @@
   const inventory = find('#router-change-inventory');
   const editorFields = editor.elements;
   const password = review.elements.password;
+  const passwordHint = find('#router-change-password-hint');
   let view;
 
   function setField(name, visible) {
@@ -166,10 +170,13 @@
     close.disabled = current.applying;
     editor.hidden = !current.editable || Boolean(current.preview);
     review.hidden = !current.preview;
-    const passwordRequired = current.options?.auth === 'password';
-    find('#router-change-password-label').hidden = !passwordRequired;
-    password.required = passwordRequired;
-    password.disabled = !passwordRequired || !ready;
+    const passwordAuth = current.options?.auth === 'password';
+    const saved = passwordAuth && current.options.password_saved === true;
+    find('#router-change-password-field').hidden = !passwordAuth;
+    password.required = passwordAuth && !saved;
+    password.disabled = !passwordAuth || !ready;
+    passwordHint.hidden = !saved;
+    passwordHint.textContent = saved ? 'Deixe em branco para usar a senha salva neste Mac.' : '';
     for (const element of dialog.querySelectorAll('form button')) element.disabled = !ready;
     if (current.editable) {
       for (const element of editor.querySelectorAll('input, select')) {
@@ -200,8 +207,13 @@
       current.error = errorMessage(error);
       if (current.applying) {
         current.preview = null;
-        current.editable = false;
-        current.notice = 'Confira a configuração do equipamento antes de revisar outra alteração.';
+        const retryWithPassword = current.options.auth === 'password' &&
+          ['password_required', 'authentication_failed'].includes(error.code);
+        if (error.code === 'password_required') current.options.password_saved = false;
+        current.editable = retryWithPassword;
+        current.notice = retryWithPassword ?
+          'Revise a alteração novamente e informe a senha SSH.' :
+          'Confira a configuração do equipamento antes de revisar outra alteração.';
       }
       focus = errorBox;
     } finally {
@@ -267,7 +279,7 @@
     const current = view;
     if (!current?.preview || current.busy) return;
     const body = { node_id: current.id, token: current.preview.token };
-    if (current.options.auth === 'password') body.password = password.value;
+    if (current.options.auth === 'password' && password.value) body.password = password.value;
     password.value = '';
     current.editable = false;
     current.applying = true;
