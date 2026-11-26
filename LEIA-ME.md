@@ -53,10 +53,16 @@ para reusar no mesmo equipamento. Você pode digitar uma nova senha quando preci
 substituí-la ou usar **Esquecer senha salva** na ficha da conexão.
 O computador que roda a plataforma precisa alcançar a rede de gerência do equipamento.
 
-A coleta oferece perfis para MikroTik RouterOS, Huawei VRP e Huawei OLT. Ela preserva a
-última leitura bem-sucedida da conexão em `.data/router-ssh/` e tenta ocultar linhas que
-contêm credenciais em formatos conhecidos. A configuração pode conter dados internos
-da rede. Os números do resumo contam entradas da configuração coletada.
+A coleta oferece perfis para MikroTik RouterOS, Huawei VRP e Huawei OLT. A plataforma
+guarda o conteúdo recebido do equipamento em `.data/router-ssh/`. Na ficha da conexão,
+**Baixar configuração** salva o texto em um arquivo .txt para análise posterior. O resumo
+conta entradas da configuração coletada. Tanto o arquivo local quanto o texto da coleta
+podem conter senhas, chaves e dados internos da rede. Mantenha-os em local protegido.
+
+Faça uma nova leitura para substituir uma coleta antiga com linhas omitidas. O
+equipamento e as permissões da conta determinam os dados disponibilizados pelo
+comando. Quando a saída reporta falha em parte da exportação, a ficha sinaliza
+essa condição e mantém o texto recebido disponível para diagnóstico.
 
 O aplicativo usa a pasta `.data` ao lado do código para guardar o mapa e as conexões.
 Preserve essa pasta ao atualizar uma instalação existente.

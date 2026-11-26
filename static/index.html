@@ -293,10 +293,19 @@
       </div>
     </section>
     <section class="ssh-snapshot" id="ssh-snapshot" aria-labelledby="ssh-snapshot-title">
-      <h3 id="ssh-snapshot-title" tabindex="-1">Última coleta</h3>
-      <p class="subtle" id="ssh-snapshot-state"></p>
-      <ul id="ssh-summary" hidden></ul>
+      <div class="ssh-snapshot-header">
+        <div>
+          <h3 id="ssh-snapshot-title" tabindex="-1">Última coleta</h3>
+          <p class="subtle" id="ssh-snapshot-state"></p>
+        </div>
+        <button type="button" class="secondary" id="ssh-download" hidden>Baixar configuração (.txt)</button>
+      </div>
+      <p class="subtle" id="ssh-snapshot-note" hidden></p>
       <pre id="ssh-config" aria-label="Configuração coletada" tabindex="0" hidden></pre>
+      <details class="ssh-summary-details" id="ssh-summary-details" hidden>
+        <summary>Resumo por seção</summary>
+        <ul id="ssh-summary"></ul>
+      </details>
     </section>
   </dialog>
   <dialog id="node-dialog" aria-labelledby="node-dialog-title">

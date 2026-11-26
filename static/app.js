@@ -1442,6 +1442,7 @@ const sshConnect = byId('ssh-connect');
 const sshForgetKey = byId('ssh-forget-key');
 const sshTest = byId('ssh-test');
 const sshCollect = byId('ssh-collect');
+const sshDownload = byId('ssh-download');
 let sshView = null;
 
 function sshSettings() {
@@ -1524,12 +1525,22 @@ function updateSshControls() {
 
 function showSshSnapshot(snapshot, empty = 'Nenhuma configuração coletada.') {
   const state = byId('ssh-snapshot-state');
+  const note = byId('ssh-snapshot-note');
   const summary = byId('ssh-summary');
+  const summaryDetails = byId('ssh-summary-details');
   const config = byId('ssh-config');
+  const complete = snapshot?.complete === true;
+  const partial = snapshot?.partial === true;
+  sshDialog.classList.toggle('has-snapshot', Boolean(snapshot));
+  sshDownload.hidden = !complete;
+  sshDownload.dataset.partial = String(partial);
+  note.hidden = !snapshot;
+  summaryDetails.open = false;
   if (!snapshot) {
     state.textContent = empty;
     summary.replaceChildren();
-    summary.hidden = true;
+    summaryDetails.hidden = true;
+    note.textContent = '';
     config.textContent = '';
     config.hidden = true;
     return;
@@ -1537,11 +1548,36 @@ function showSshSnapshot(snapshot, empty = 'Nenhuma configuração coletada.') {
 
   const dateText = formatCollectionDate(snapshot.collected_at);
   const { lines, sections } = snapshot.summary;
-  state.textContent = [dateText, plurality(lines, 'linha', 'linhas')].filter(Boolean).join(' · ');
+  const label = !complete ? 'Coleta anterior' : partial ? 'Exportação parcial' : 'Configuração completa';
+  state.textContent = [label, dateText, plurality(lines, 'linha', 'linhas')].filter(Boolean).join(' · ');
+  if (!complete) {
+    note.textContent = 'Esta coleta anterior oculta dados sensíveis. Leia a configuração novamente para consultar e baixar o conteúdo completo.';
+  } else if (partial) {
+    note.textContent = 'O equipamento informou falha em parte da exportação. Guarde o arquivo em local seguro, pois ele pode conter dados sensíveis.';
+  } else {
+    note.textContent = 'Guarde o arquivo em local seguro, pois ele pode conter dados sensíveis.';
+  }
   summary.replaceChildren(...sections.map(({ name, count }) => el('li', '', name + ' · ' + count)));
-  summary.hidden = !sections.length;
+  summaryDetails.hidden = !sections.length;
   config.textContent = snapshot.config;
   config.hidden = false;
+  config.scrollTop = 0;
+  config.scrollLeft = 0;
+}
+
+function downloadSshConfig() {
+  if (!sshView || !sshDialog.open || sshDownload.hidden) return;
+  const config = byId('ssh-config').textContent;
+  const selectedName = sshView.name.replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 80);
+  const suffix = sshDownload.dataset.partial === 'true' ? '-parcial' : '';
+  const objectUrl = URL.createObjectURL(new Blob([config], { type: 'text/plain;charset=utf-8' }));
+  const link = el('a');
+  link.href = objectUrl;
+  link.download = 'configuracao-' + (selectedName || 'equipamento') + suffix + '.txt';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
 }
 
 function applySshPasswordState(view, data) {
@@ -1723,8 +1759,10 @@ async function operateSsh(action) {
       result = await api(path, 'POST', body);
     }
     if (sshView !== view || !sshDialog.open) return;
-    if (collecting) applySshState(view, result);
-    else applySshPasswordState(view, result);
+    if (collecting) {
+      applySshState(view, result);
+      if (result.snapshot) byId('ssh-snapshot-title').focus();
+    } else applySshPasswordState(view, result);
     const message = collecting ? 'Configuração coletada.' : result.message || 'Conexão SSH confirmada.';
     return [message, result.warning].filter(Boolean).join(' ');
   });
@@ -1779,6 +1817,7 @@ sshForm.addEventListener('input', () => {
 });
 sshTest.addEventListener('click', () => operateSsh('test'));
 sshCollect.addEventListener('click', () => operateSsh('collect'));
+sshDownload.addEventListener('click', downloadSshConfig);
 sshDialog.addEventListener('close', () => {
   if (!sshDialog.open) {
     if (sshView?.fromInventory) {
@@ -1788,6 +1827,7 @@ sshDialog.addEventListener('close', () => {
       else focusEquipmentList();
     }
     clearSshPassword();
+    showSshSnapshot(null, '');
     sshView = null;
   }
 });

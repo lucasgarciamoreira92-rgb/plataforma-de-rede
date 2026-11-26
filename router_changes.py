@@ -5,7 +5,7 @@ import json
 import re
 from hashlib import sha256
 
-from router_snapshot import _routeros_commands, routeros_public_description
+from router_snapshot import _huawei_commands, _routeros_commands, routeros_export_partial
 from router_ssh import (
     ROUTEROS_INTERFACE_NAME, RouterSSHError, _COMMAND_REJECTED, _VRP_PROMPT,
     _connected, _execute, _huawei_config, _open_session, _read_huawei, _routeros_config,
@@ -16,6 +16,8 @@ _OPERATIONS = ("set_interface_description", "add_ip_address")
 _FAMILIES = {"routeros": (4, 6), "vrp": (4,)}
 _HIDDEN = "[omitido]"
 _ROS_MARKER = "# Interface SSH: "
+_LEGACY_DESCRIPTION = re.compile(r"[\w .,:@()/_+-]{1,80}")
+_LEGACY_PRIVATE_WORD = re.compile(r"\b(?:password|passwords|secret|psk|token|credential|senha|credencial)\b", re.I)
 _ROS_PATH = re.compile(r"(/[A-Za-z0-9/ -]+?)(?:(?:\s+|/)(add|set)\s+(.+)|\s*$)", re.S)
 _ROS_VALUES = re.compile(r'(?:^|\s)([\w-]+)=(?:"((?:[^"\\]|\\.)*)"|([^\s\]]+))', re.S)
 _ROS_SELECTOR = re.compile(r"^\[\s*find\b(.*?)\]\s*(.*)$", re.S)
@@ -62,8 +64,10 @@ def _remember_address(addresses, interface, value, secondary=False):
     addresses.add((interface, str(address), secondary))
 
 
-def _routeros_state(config):
-    names = {}
+def _routeros_state(config, interface_names):
+    reported = getattr(config, "interfaces", interface_names)
+    names = {name: "" for name in reported
+             if isinstance(name, str) and ROUTEROS_INTERFACE_NAME.fullmatch(name)} if isinstance(reported, (list, tuple)) else {}
     interfaces = {}
     entries = set()
     references = set()
@@ -108,7 +112,7 @@ def _vrp_state(config):
     interfaces = {}
     addresses = set()
     active = None
-    for line in config.splitlines():
+    for line in _huawei_commands(config):
         if not line.strip():
             continue
         if not line[0].isspace():
@@ -129,26 +133,28 @@ def _vrp_state(config):
     return interfaces, addresses
 
 
-def _state(platform, config):
+def _state(platform, config, interface_names=()):
     if not isinstance(config, str):
         return {}, set()
     if platform == "routeros":
-        return _routeros_state(config)
+        return _routeros_state(config, interface_names)
     if platform in {"vrp", "huawei-olt"}:
         return _vrp_state(config)
     return {}, set()
 
 
-def change_options(platform, config):
-    interfaces, addresses = _state(platform, config)
+def change_options(platform, config, *, interface_names=()):
+    interfaces, addresses = _state(platform, config, interface_names)
     families = _FAMILIES.get(platform, ())
     options = {
-        "interfaces": [{"name": name, "description": routeros_public_description(description) if platform == "routeros" else description}
-                       for name, description in sorted(interfaces.items())],
+        "interfaces": [{"name": name, "description": description} for name, description in sorted(interfaces.items())],
         "addresses": [{"interface": name, "address": address} for name, address, _ in sorted(addresses)],
         "operations": list(_OPERATIONS) if families else [], "address_families": list(families),
     }
-    if platform == "huawei-olt":
+    if platform == "routeros" and isinstance(config, str) and routeros_export_partial(config):
+        options["operations"] = []
+        options["message"] = "A coleta está parcial. Faça uma nova leitura antes de editar."
+    elif platform == "huawei-olt":
         options["message"] = "A OLT Huawei está disponível para consulta. As alterações de interfaces ainda não são suportadas neste perfil."
     return options
 
@@ -164,6 +170,12 @@ def _description(value):
             or any(not (char.isalnum() or char in " .,:_/@()-+") for char in value)):
         raise RouterChangeError("Use até 80 bytes de letras, números, espaços ou pontuação simples na descrição.")
     return value.strip()
+
+
+def _legacy_routeros_description(value):
+    if not value or (_LEGACY_DESCRIPTION.fullmatch(value) and not _LEGACY_PRIVATE_WORD.search(value)):
+        return value
+    return _HIDDEN
 
 
 def _new_address(value, platform, name, addresses):
@@ -193,22 +205,26 @@ def _new_address(value, platform, name, addresses):
     return str(address)
 
 
-def plan_change(platform, config, request, *, state_digest=None):
+def plan_change(platform, config, request, *, state_digest=None, interface_names=(), complete=False):
     if platform not in _FAMILIES:
         raise RouterChangeError("Este perfil SSH ainda não aceita alterações de interfaces.")
     if not isinstance(request, dict) or request.get("operation") not in _OPERATIONS:
         raise RouterChangeError("Selecione uma alteração válida.")
+    if platform == "routeros" and isinstance(config, str) and routeros_export_partial(config):
+        raise RouterChangeError("Faça uma nova leitura da configuração antes de editar uma coleta parcial.")
     operation = request["operation"]
     name = request.get("interface")
-    interfaces, addresses = _state(platform, config)
+    interfaces, addresses = _state(platform, config, interface_names)
     if not isinstance(name, str) or name not in interfaces:
         raise RouterChangeError("Selecione uma interface encontrada na configuração coletada.")
     if operation == "set_interface_description":
         description = _description(request.get("description"))
-        old = routeros_public_description(interfaces[name]) if platform == "routeros" else interfaces[name]
+        old = interfaces[name]
+        if platform == "routeros" and not complete:
+            old = _legacy_routeros_description(old)
         if old == description:
             raise RouterChangeError("A interface já tem essa descrição.")
-        if platform == "routeros" and old == _HIDDEN and state_digest is None:
+        if platform == "routeros" and not complete and old == _HIDDEN and state_digest is None:
             raise RouterChangeError("Colete novamente a configuração antes de alterar este comentário.")
         before = {"interface": name, "description": old}
         after = {"interface": name, "description": description}
@@ -216,7 +232,7 @@ def plan_change(platform, config, request, *, state_digest=None):
         before = {"interface": name, "address": None}
         after = {"interface": name, "address": _new_address(request.get("address"), platform, name, addresses)}
     return {"operation": operation, "request": {"operation": operation, **after}, "before": before,
-            "after": after, "state_digest": state_digest}
+            "after": after, "state_digest": state_digest, "complete": complete}
 
 
 def _rejected(message="O equipamento recusou a alteração SSH."):
@@ -281,6 +297,8 @@ def _vrp_write(client, deadline, plan, mark_sent):
 
 
 def _verify(platform, previous, config, plan):
+    if platform == "routeros" and routeros_export_partial(config):
+        raise _uncertain()
     interfaces, addresses = _state(platform, config)
     after = plan["after"]
     if plan["operation"] == "set_interface_description":
@@ -312,7 +330,8 @@ def apply_change(*, host, port, username, platform, fingerprint, password=None, 
             state_digest = plan.get("state_digest")
             current_digest = change_state_digest(platform, current)
             try:
-                current_plan = plan_change(platform, current, plan["request"], state_digest=current_digest)
+                current_plan = plan_change(platform, current, plan["request"], state_digest=current_digest,
+                                           complete=plan.get("complete", False))
             except RouterChangeError:
                 current_plan = None
             if ((state_digest is not None and state_digest != current_digest) or current_plan is None or

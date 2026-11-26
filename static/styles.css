@@ -522,6 +522,7 @@ dialog::backdrop { background: #101e34a0; }
 #manual-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 #manual-fields > label:last-child { grid-column: 1 / -1; }
 .ssh-dialog { width: min(660px, calc(100% - 32px)); max-height: calc(100dvh - 32px); }
+.ssh-dialog.has-snapshot { width: min(960px, calc(100% - 32px)); }
 .ssh-dialog .dialog-header { align-items: start; }
 .ssh-dialog .dialog-close { flex: none; }
 #ssh-device { margin-top: 4px; overflow-wrap: anywhere; }
@@ -540,8 +541,13 @@ dialog::backdrop { background: #101e34a0; }
 .ssh-trust p { margin: 8px 0; overflow-wrap: anywhere; }
 .ssh-operation, .ssh-snapshot { border-top: 1px solid var(--border); padding: 14px 17px; display: grid; gap: 9px; }
 #ssh-operation-hint:empty { display: none; }
-#ssh-summary { margin: 0; padding-left: 20px; }
-#ssh-config { min-width: 0; max-height: 310px; margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: #f8fbff; font-size: .875rem; line-height: 1.5; tab-size: 2; }
+.ssh-snapshot-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; }
+.ssh-snapshot-header h3 + p:not(:empty) { margin-top: 4px; }
+#ssh-snapshot-note { max-width: 68ch; }
+.ssh-summary-details { padding: 8px 11px; border: 1px solid var(--border); border-radius: 6px; font-size: .875rem; }
+.ssh-summary-details summary { cursor: pointer; font-weight: 650; }
+#ssh-summary { margin: 7px 0 2px; padding-left: 20px; }
+#ssh-config { min-width: 0; max-height: min(58vh, 36rem); margin: 0; padding: 12px; overflow: auto; border: 1px solid var(--border); border-radius: 6px; background: #f8fbff; font-size: .875rem; line-height: 1.5; tab-size: 2; }
 @media (max-width: 470px) {
   .ssh-fields { grid-template-columns: minmax(0, 1fr); }
 }

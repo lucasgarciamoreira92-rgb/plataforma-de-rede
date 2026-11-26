@@ -10,42 +10,17 @@ class SnapshotError(ValueError):
     """The SSH response did not contain a usable configuration."""
 
 
-REDACTED = "[… conteúdo sensível omitido …]"
 TERMINAL_ESCAPE = re.compile(
     r"(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"
     r"|(?:\x1b[PX^_]|[\x90\x98\x9e\x9f])[^\x1b\x9c]*(?:\x1b\\|\x9c)"
     r"|(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|\x1b[ -/]*[@-Z\\-_]"
 )
-CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]")
-PEM_START = re.compile(r"-----BEGIN [A-Z0-9 ]+-----")
-PEM_END = re.compile(r"-----END [A-Z0-9 ]+-----")
-URL_CREDENTIALS = re.compile(r"\b[\w+.-]+://[^/\s@]+:[^/\s@]+@", re.I)
+CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]|\r(?!\n)")
 
-ROUTEROS_HEADER = re.compile(r"^#.*\bby\s+RouterOS\s+([\w.\-]+)", re.I)
-ROUTEROS_INTERFACE_MARKER = "# Interface SSH: "
+ROUTEROS_HEADER = re.compile(r"^#.*\bby\s+RouterOS\b", re.I)
+ROUTEROS_PARTIAL = re.compile(r"^[ \t]*#[ \t]*error[ \t]+exporting\b", re.I | re.M)
 ROUTEROS_PATH = re.compile(r"^/([\w-]+(?:[ /]+[\w-]+)*)(?:\s|$)")
-ROUTEROS_PRIVATE_MENU = re.compile(
-    r"^(?:user(?:\s+ssh-keys)?|ppp secret|snmp community|ip smb users|"
-    r"system script|system scheduler|tool netwatch|tool e-mail|tool sms|"
-    r"ip hotspot user|routing filter script|certificate|radius|container envs|"
-    r"system ntp key|socks users|zerotier)(?:\s|$)"
-)
-ROUTEROS_PRIVATE = re.compile(
-    r"\b(?:[\w-]*(?:password|passphrase|passwd|secret|community|credential|"
-    r"pre-?shared-key|private-key|authentication-key|encryption-key|auth-key|"
-    r"key-passphrase|access-token|api-key|client-key|enc-key|md5-key|"
-    r"management-protection-key|static-key-\d)[\w-]*|"
-    r"key|key-val|token|pin|psk|cak|source|on-event|script|show-client-config|"
-    r"xauth-user)\s*=",
-    re.I,
-)
-ROUTEROS_COMMENT = re.compile(
-    r'\b(comment\s*=\s*)("(?:\\[\s\S]|[^"\\])*"|(?:\\[\s\S]|[^\s\\])+)',
-    re.I,
-)
-ROUTEROS_DESCRIPTION = re.compile(r"[\w .,:@()/_+-]{1,80}")
-DESCRIPTION_SECRET_WORD = re.compile(r"\b(?:password|passwords|secret|psk|token|credential|senha|credencial)\b", re.I)
 ROUTEROS_ACTIONS = {"add", "set", "remove", "enable", "disable", "rename", "move"}
 ROUTEROS_SECTIONS = (
     ("Entradas de VLAN", re.compile(r"^interface (?:vlan|bridge vlan)$")),
@@ -58,35 +33,20 @@ ROUTEROS_SECTIONS = (
     ("Entradas de DHCP", re.compile(r"^ip(?:v6)? dhcp-[\w-]+(?:\s|$)")),
 )
 
-HUAWEI_PRIVATE_BLOCK = re.compile(
-    r"^(?:(?:rsa|dsa|ecc) peer-public-key\s+(?!end\b)|public-key-code begin\b|"
-    r"pki (?:certificate|import-certificate)\s|ssh (?:public-key|private-key)\s)",
-    re.I,
-)
-HUAWEI_PRIVATE_BLOCK_END = re.compile(
-    r"^(?:(?:peer-public-key|public-key-code|certificate|certification-code) end|quit)\b", re.I
-)
 HUAWEI_BANNER = re.compile(r"^(?:header|banner)\s+(?:login|shell)\s+information\s+(.)(.*)$", re.I)
-HUAWEI_PRIVATE = re.compile(
-    r"\b(?:[\w-]*(?:password|passphrase|passwd|secret|pre-shared-key|private-key|"
-    r"authentication-key|encryption-key|auth-key|credential|access-token|api-key)[\w-]*|"
-    r"irreversible-cipher|cipher|securityname|community|keystring|key-string|"
-    r"lo-id|loid(?:-auth)?|sn-auth|mac-auth|key|token)\b|"
-    r"^(?:local-user|snmp-agent (?:usm-user|target-host)|ssh user|"
-    r"terminal user|ont (?:tr069-server-profile|pppoe|ipconfig)|ppp (?:chap|pap))\b",
-    re.I,
+HUAWEI_APPLIED = re.compile(r"^([ \t]*)~(?=[a-z])", re.I)
+HUAWEI_PEER_KEY = re.compile(r"^(?:rsa|dsa|ecc) peer-public-key\s+(?!end\b)", re.I)
+HUAWEI_KEY_BLOCK = re.compile(
+    r"^(?:public-key-code begin\b|pki (?:certificate|import-certificate)\s|ssh (?:public-key|private-key)\s)", re.I
 )
+HUAWEI_KEY_END = re.compile(r"^(?:(?:public-key-code|certificate|certification-code) end|quit)\b", re.I)
+PEM_START = re.compile(r"-----BEGIN [A-Z0-9 ]+-----")
+PEM_END = re.compile(r"-----END [A-Z0-9 ]+-----")
 HUAWEI_MARKER = re.compile(
-    r"^(?:\[(?:V\d+[A-Z\d.-]+|(?:MA|EA)\d+[\w.: -]*|[a-z][\w-]*-config)\]"
+    r"^(?:\[(?:V\d+[A-Z\d.-]+|(?:MA|EA)\d+[\w.: -]*|[a-z][\w-]*-config)\](?:\s|$)"
     r"|!\s*(?:Software )?Version\b|(?:sysname|interface|vlan(?:if)?|aaa|bgp|ospf|"
     r"acl|dhcp|ipv6? route-static|service-port|ont-lineprofile|ont-srvprofile|"
     r"return)\b)",
-    re.I,
-)
-HUAWEI_SECTION_MARKER = re.compile(r"^(?:\[(?:gpon|epon|[\w-]+-config)\]|<[\w/-]+-config>)$", re.I)
-HUAWEI_PROMPT = re.compile(
-    r"^(?:[<\[][\w.~*:-]+[>\]]|[\w.-]+(?:\([^()]+\))?#)"
-    r"(?:\s*(?:display current-configuration|screen-length 0 temporary|enable|quit))?$",
     re.I,
 )
 HUAWEI_SECTIONS = (
@@ -104,31 +64,21 @@ HUAWEI_SECTIONS = (
 )
 
 
-def _terminal_lines(raw):
-    raw = raw.replace("\r\n", "\n")
-    raw = TERMINAL_ESCAPE.sub("", raw)
-    return [CONTROL.sub("", line).rstrip() for line in raw.split("\n")]
-
-
-def _without_pem(lines):
-    inside = False
-    for line in lines:
-        if not inside and PEM_START.search(line):
-            yield REDACTED
-            inside = True
-        if inside:
-            inside = not bool(PEM_END.search(line))
-        else:
-            yield line
+def _terminal_text(raw):
+    return CONTROL.sub("", TERMINAL_ESCAPE.sub("", raw.replace("\r\n", "\n")))
 
 
 def _routeros_commands(lines):
     """Keep a continued or quoted CLI statement together before inspecting it."""
     pending = []
     in_quote = False
+    brace_depth = 0
     for line in lines:
-        if not pending and line.lstrip().startswith("#"):
-            yield line
+        if not in_quote and line.lstrip().startswith("#"):
+            if pending:
+                pending.append(line)
+            else:
+                yield line
             continue
         pending.append(line)
         escaped = False
@@ -139,12 +89,15 @@ def _routeros_commands(lines):
                 escaped = True
             elif char == '"':
                 in_quote = not in_quote
-        if not escaped and not in_quote:
+            elif not in_quote and char == "{":
+                brace_depth += 1
+            elif not in_quote and char == "}" and brace_depth:
+                brace_depth -= 1
+        if not escaped and not in_quote and not brace_depth:
             yield "\n".join(pending)
             pending.clear()
     if pending:
-        # A truncated quoted statement cannot be inspected reliably.
-        yield REDACTED
+        yield "\n".join(pending)
 
 
 def _count_section(sections, patterns, text):
@@ -154,39 +107,14 @@ def _count_section(sections, patterns, text):
             return
 
 
-def routeros_public_description(value):
-    if not value or (ROUTEROS_DESCRIPTION.fullmatch(value) and not DESCRIPTION_SECRET_WORD.search(value)):
-        return value
-    return "[omitido]"
-
-
-def _routeros_comment(match, menu):
-    value = match[2].strip('"')
-    if (menu == "interface" or menu.startswith("interface ")) and routeros_public_description(value) == value:
-        return match[0]
-    return match[1] + '"[omitido]"'
-
-
-def _routeros(lines):
-    visible = []
+def _routeros_summary(lines):
     sections = Counter()
     current_menu = ""
-    private_menu = False
-    saw_header = False
-    saw_menu = False
-    partial = False
+    recognized = False
     for command in _routeros_commands(lines):
         command_text = command.strip()
         if command_text.startswith("#"):
-            header = ROUTEROS_HEADER.match(command_text)
-            if header:
-                saw_header = True
-                visible.append(f"# RouterOS {header[1]}")
-            if command_text.startswith(ROUTEROS_INTERFACE_MARKER):
-                name = command_text[len(ROUTEROS_INTERFACE_MARKER):]
-                if ROUTEROS_INTERFACE_NAME.fullmatch(name):
-                    visible.append(command_text)
-            partial |= command_text.lower().startswith("#error exporting")
+            recognized |= ROUTEROS_HEADER.match(command_text) is not None
             continue
         if not command_text:
             continue
@@ -198,95 +126,89 @@ def _routeros(lines):
                                  if word in ROUTEROS_ACTIONS), len(words))
             current_menu = " ".join(words[:action_index])
             has_action = action_index < len(words)
-            saw_menu |= bool(current_menu)
-            is_private = ROUTEROS_PRIVATE_MENU.match(current_menu) is not None
-            if is_private:
-                if not private_menu:
-                    visible.append(REDACTED)
-                private_menu = True
-                continue
-            private_menu = False
-        elif not private_menu and current_menu:
+            recognized |= bool(current_menu)
+        elif current_menu:
             has_action = command_text.split(maxsplit=1)[0].lower() in ROUTEROS_ACTIONS
-        elif command_text != REDACTED:
-            # Login banners, prompt echoes and statements outside a menu are not export data.
-            continue
         if has_action:
             _count_section(sections, ROUTEROS_SECTIONS, current_menu)
-        if private_menu:
-            continue
-        command = ROUTEROS_COMMENT.sub(lambda match: _routeros_comment(match, current_menu), command)
-        sensitive = ROUTEROS_PRIVATE.search(command) or URL_CREDENTIALS.search(command)
-        visible.append(REDACTED if sensitive else command)
-    if not (saw_menu or saw_header) or (partial and not saw_menu):
+    if not recognized:
         raise SnapshotError("A resposta SSH não trouxe uma configuração legível do RouterOS.")
-    if partial:
-        visible.append("# O roteador informou que parte da configuração não pôde ser exportada.")
-    return visible, sections
+    return sections
 
 
-def _huawei(lines):
-    visible = []
-    sections = Counter()
-    recognized = False
-    private_block = False
+def routeros_export_partial(config):
+    return bool(getattr(config, "partial", False) or ROUTEROS_PARTIAL.search(config))
+
+
+def _huawei_commands(config):
+    """Inspect CLI lines without interpreting free-form block contents as commands."""
     banner_delimiter = ""
-    omitted_indent = None
-    for line in lines:
+    in_pem = False
+    key_block = ""
+    for line in config.splitlines():
+        line = HUAWEI_APPLIED.sub(r"\1", line)
         text = line.strip()
-        if not text:
-            continue
         if banner_delimiter:
             if text.endswith(banner_delimiter):
                 banner_delimiter = ""
             continue
-        if private_block:
-            if text == "#" or HUAWEI_PRIVATE_BLOCK_END.match(text):
-                private_block = False
+        if in_pem:
+            in_pem = PEM_END.search(text) is None
             continue
-        if HUAWEI_PROMPT.fullmatch(text) and not HUAWEI_SECTION_MARKER.fullmatch(text):
+        if key_block:
+            if (text == "#" or (key_block == "peer" and text.lower().startswith("peer-public-key end"))
+                    or (key_block == "code" and HUAWEI_KEY_END.match(text))):
+                key_block = ""
             continue
-        if text.startswith("display current-configuration"):
-            continue
-        recognized |= HUAWEI_MARKER.match(text) is not None
-        _count_section(sections, HUAWEI_SECTIONS, text)
-        indent = len(line) - len(line.lstrip())
-        if omitted_indent is not None and indent > omitted_indent:
-            continue
-        omitted_indent = None
-        if HUAWEI_PRIVATE_BLOCK.match(text):
-            visible.append(REDACTED)
-            private_block = True
-        elif banner := HUAWEI_BANNER.match(text):
-            visible.append(REDACTED)
+        if banner := HUAWEI_BANNER.match(text):
             if not banner[2].rstrip().endswith(banner[1]):
                 banner_delimiter = banner[1]
-        elif HUAWEI_PRIVATE.search(text) or URL_CREDENTIALS.search(text):
-            visible.append(REDACTED)
-            omitted_indent = indent
-        elif text.startswith("!") and not HUAWEI_MARKER.match(text):
-            continue
+        elif PEM_START.search(text):
+            in_pem = PEM_END.search(text) is None
+        elif HUAWEI_PEER_KEY.match(text):
+            key_block = "peer"
+        elif HUAWEI_KEY_BLOCK.match(text):
+            key_block = "code"
         else:
-            visible.append(line)
+            yield line
+            continue
+        yield "#"
+
+
+def _huawei_summary(config):
+    sections = Counter()
+    recognized = False
+    for line in _huawei_commands(config):
+        text = line.strip()
+        recognized |= HUAWEI_MARKER.match(text) is not None
+        _count_section(sections, HUAWEI_SECTIONS, text)
     if not recognized:
         raise SnapshotError("A resposta SSH não trouxe uma configuração legível da Huawei.")
-    return visible, sections
+    return sections
 
 
 def build_snapshot(platform, raw, collected_at):
-    lines = _without_pem(_terminal_lines(raw))
+    config = _terminal_text(raw)
+    metadata = {}
     if platform == "routeros":
-        visible, counts = _routeros(lines)
+        counts = _routeros_summary(config.splitlines())
         patterns = ROUTEROS_SECTIONS
+        if getattr(raw, "partial", False) or routeros_export_partial(config):
+            metadata["partial"] = True
+        names = [name for name in getattr(raw, "interfaces", ())
+                 if isinstance(name, str) and ROUTEROS_INTERFACE_NAME.fullmatch(name)]
+        if names:
+            metadata["interface_names"] = list(dict.fromkeys(names))
     elif platform in {"vrp", "huawei-olt"}:
-        visible, counts = _huawei(lines)
+        counts = _huawei_summary(config)
         patterns = HUAWEI_SECTIONS
     else:
         raise SnapshotError("O perfil SSH selecionado não é compatível.")
-    config = "\n".join(visible)
     return {
         "collected_at": collected_at,
         "config": config,
+        "complete": True,
+        **metadata,
         "summary": {
             "lines": len(config.splitlines()),
             "sections": [{"name": name, "count": counts[name]}

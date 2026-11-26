@@ -161,7 +161,11 @@ class RouterConnectionStore:
         connection = record["connection"]
         snapshot = record["snapshot"]
         if snapshot is not None:
-            snapshot = {key: snapshot[key] for key in ("collected_at", "config", "summary")}
+            snapshot = {
+                **{key: snapshot[key] for key in ("collected_at", "config", "summary")},
+                "complete": snapshot.get("complete") is True,
+                "partial": snapshot.get("partial") is True,
+            }
         return {"connection": connection, "snapshot": snapshot, **self._password_flags(node_id, connection)}
 
     def statuses(self, node_ids):
@@ -426,7 +430,9 @@ class RouterConnectionStore:
             return {**result, "message": "Abra o Console SSH para gerenciar este equipamento."}
         if not snapshot:
             return {**result, "message": "Leia a configuração em execução para carregar as interfaces e os endereços."}
-        return {**result, **change_options(connection["platform"], snapshot["config"])}
+        return {**result, **change_options(
+            connection["platform"], snapshot["config"], interface_names=snapshot.get("interface_names", ()),
+        )}
 
     def options(self, node_id):
         with self.lock:
@@ -443,7 +449,9 @@ class RouterConnectionStore:
             if not connection or not snapshot:
                 raise RouterConnectionConflict("Leia a configuração do equipamento antes de revisar uma alteração.")
             plan = plan_change(connection["platform"], snapshot["config"], request,
-                               state_digest=snapshot.get("change_state_digest"))
+                               state_digest=snapshot.get("change_state_digest"),
+                               interface_names=snapshot.get("interface_names", ()),
+                               complete=snapshot.get("complete") is True)
             now = monotonic()
             self.previews = {key: value for key, value in self.previews.items() if value["expires"] > now}
             if len(self.previews) >= MAX_PREVIEWS:

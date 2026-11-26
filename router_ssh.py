@@ -13,7 +13,7 @@ from time import monotonic, sleep
 
 COLLECTION_PLATFORMS = frozenset({"routeros", "vrp", "huawei-olt"})
 SUPPORTED_PLATFORMS = COLLECTION_PLATFORMS | {"generic"}
-MAX_CONFIG_BYTES = 2 * 1024 * 1024
+MAX_CONFIG_BYTES = 8 * 1024 * 1024
 CONNECT_TIMEOUT = 7
 OPERATION_TIMEOUT = 30
 TERMINAL_MAX_COLS = 1000
@@ -22,6 +22,11 @@ _DISPLAY_CONFIG = "display current-configuration"
 _TERMINAL_ESCAPE = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 _PAGER = re.compile(rb"-{2,}[ \t]*More(?:[ \t]*\([^\r\n)]*\))?[ \t]*-{2,}", re.I)
 _HUAWEI_OPTION = re.compile(rb"\{[ \t]*<cr>[^{}\r\n]{0,240}\}[ \t]*:[ \t]*$", re.I)
+_HUAWEI_OPTION_REJECTED = re.compile(
+    r"^[ \t]*(?:Error:[ \t]*|%[ \t]*)?(?:unrecognized command|unknown command|wrong parameter|"
+    r"too many parameters|invalid (?:command|parameter)|unsupported (?:command|parameter))\b", re.I | re.M,
+)
+_HUAWEI_CONFIG = re.compile(r"^[ \t]*(?:#\s*$|return\s*$|\[[^\]\n]+\]\s*$)", re.I | re.M)
 _VRP_PROMPT = re.compile(rb"(?:<[-\w./]+>|\[[~*]?[-\w./]+\])")
 _OLT_PROMPT = re.compile(rb"[\w.:-]+(?:\([^()\r\n]+\))?[>#]")
 _COMMAND_REJECTED = re.compile(
@@ -30,6 +35,8 @@ _COMMAND_REJECTED = re.compile(
     r"unrecognized command|unknown command|incomplete command|command is not available)", re.I | re.M,
 )
 _ROUTEROS_EXPORT = re.compile(r"^(?:#.*\bRouterOS\b|/[\w-]+(?:\s|$))", re.I | re.M)
+_ROUTEROS_V6 = re.compile(r"^#.*\bRouterOS\s+6\.", re.I | re.M)
+_ROUTEROS_PARTIAL = re.compile(r"^\s*#\s*error exporting\b", re.I | re.M)
 _ROUTEROS_OPTION_REJECTED = re.compile(
     r"^\s*(?:expected end of command|syntax error|unknown argument)", re.I | re.M,
 )
@@ -52,6 +59,16 @@ class RouterHostKeyUnknown(RouterSSHError):
         super().__init__("host_key_untrusted", "Confirme a chave SSH do equipamento antes de conectar.")
         self.fingerprint = fingerprint
         self.algorithm = algorithm
+
+
+class RouterOSConfig(str):
+    """The export text with separate metadata for the guided interface editor."""
+
+    def __new__(cls, config, interfaces):
+        value = super().__new__(cls, config)
+        value.interfaces = tuple(interfaces)
+        value.partial = _ROUTEROS_PARTIAL.search(config) is not None
+        return value
 
 
 def normalize_fingerprint(value):
@@ -164,7 +181,7 @@ def _connected(host, port, username, platform, fingerprint, password, *, keep_op
 
 def _append(output, chunk):
     if len(output) + len(chunk) > MAX_CONFIG_BYTES:
-        raise RouterSSHError("output_limit", "A resposta SSH excedeu o limite de 2 MiB.")
+        raise RouterSSHError("output_limit", "A resposta SSH excedeu o limite de 8 MiB. A coleta foi interrompida sem salvar um trecho incompleto.")
     output.extend(chunk)
 
 
@@ -256,7 +273,14 @@ def open_terminal(*, host, port, username, platform, fingerprint=None, password=
     return terminal
 
 
-def _execute(client, command, deadline):
+def _config_text(data):
+    try:
+        return data.decode("utf-8")
+    except UnicodeError:
+        raise RouterSSHError("invalid_encoding", "O equipamento devolveu texto em uma codificação que a coleta SSH não pôde ler integralmente.") from None
+
+
+def _execute(client, command, deadline, *, config=False):
     output = bytearray()
     errors = bytearray()
     with _open_session(client) as channel:
@@ -271,45 +295,51 @@ def _execute(client, command, deadline):
                     while not channel.exit_status_ready() and monotonic() < deadline:
                         sleep(0.02)
                     if channel.exit_status_ready():
-                        return output.decode("utf-8", "replace"), errors.decode("utf-8", "replace"), channel.recv_exit_status()
+                        status = channel.recv_exit_status()
+                        if config and status == -1 and not channel.eof_received and not client.get_transport().is_active():
+                            raise RouterSSHError("incomplete_output", "A conexão foi encerrada antes da confirmação de que a exportação terminou.")
+                        result = _config_text(output) if config else output.decode("utf-8", "replace")
+                        return result, errors.decode("utf-8", "replace"), status
                     break
                 sleep(0.02)
     raise _expired()
 
 
 def _routeros_config(client, deadline):
-    output, errors, status = _execute(client, "/export terse hide-sensitive", deadline)
+    output, errors, status = _execute(client, "/export verbose show-sensitive", deadline, config=True)
     if not _ROUTEROS_EXPORT.search(output) and _ROUTEROS_OPTION_REJECTED.search(output + "\n" + errors):
-        # Newer RouterOS hides recognized secrets by default and rejects the older switch.
-        output, errors, status = _execute(client, "/export terse", deadline)
-    if status not in (0, -1) or _COMMAND_REJECTED.search(output + "\n" + errors) or not _ROUTEROS_EXPORT.search(output):
+        # The RouterOS 6 export includes the sensitive values exposed to the account by default.
+        output, errors, status = _execute(client, "/export verbose", deadline, config=True)
+        if not _ROUTEROS_V6.search(output):
+            raise RouterSSHError("command_rejected", "O equipamento recusou a exportação com dados sensíveis. Confira a versão do RouterOS e as permissões do usuário SSH.")
+    config_start = _ROUTEROS_EXPORT.search(output)
+    if (status not in (0, -1) or not config_start or _COMMAND_REJECTED.search(errors)
+            or _COMMAND_REJECTED.search(output[:config_start.start()])):
         raise RouterSSHError("command_rejected", "O RouterOS não retornou a exportação. Confira a permissão de leitura do usuário SSH.")
+    interfaces = []
     if deadline - monotonic() > CONNECT_TIMEOUT:
         from paramiko import SSHException
 
         try:
             inventory, _, inventory_status = _execute(client, _ROUTEROS_INTERFACE_INVENTORY, deadline)
             if inventory_status in (0, -1):
-                interfaces = []
                 for line in inventory.splitlines():
                     prefix, name = line[:15], line[15:]
                     if prefix == "Interface SSH: " and ROUTEROS_INTERFACE_NAME.fullmatch(name):
-                        interfaces.append("# Interface SSH: " + name)
-                if interfaces:
-                    output = "\n".join((*interfaces, output.strip()))
+                        interfaces.append(name)
         except (OSError, EOFError, SSHException, RouterSSHError):
             # An inventory restriction does not prevent collecting the regular export.
             pass
-    return output.strip()
+    return RouterOSConfig(output, interfaces)
 
 
 def _clean_terminal(data):
     return _TERMINAL_ESCAPE.sub(b"", data).replace(b"\x08", b"").replace(b"\r\n", b"\n").replace(b"\r", b"\n")
 
 
-def _read_huawei(channel, deadline, prompt_pattern, prompt=None, *, include_response=False):
+def _read_huawei(channel, deadline, prompt_pattern, prompt=None, *, include_response=False, config=False):
     output = bytearray()
-    last_pager = 0
+    pager_ranges = []
     continued = False
     while monotonic() < deadline:
         if not channel.recv_ready():
@@ -324,19 +354,28 @@ def _read_huawei(channel, deadline, prompt_pattern, prompt=None, *, include_resp
         _append(output, chunk)
         start = max(0, len(output) - 512)
         tail = bytes(output[start:])
-        for marker in _PAGER.finditer(tail):
-            if start + marker.end() > last_pager:
-                channel.sendall(b" ")
-                last_pager = start + marker.end()
-
         last_line = _clean_terminal(tail).rstrip().rsplit(b"\n", 1)[-1].strip()
-        if _HUAWEI_OPTION.search(last_line) and not continued:
+        if _PAGER.fullmatch(last_line):
+            markers = list(_PAGER.finditer(tail))
+            if markers:
+                marker = markers[-1]
+                if not pager_ranges or start + marker.start() > pager_ranges[-1][0]:
+                    channel.sendall(b" ")
+                    pager_ranges.append((start + marker.start(), start + marker.end()))
+        elif _HUAWEI_OPTION.search(last_line) and not continued:
             channel.sendall(b"\n")
             continued = True
         elif (prompt is None and prompt_pattern.fullmatch(last_line)) or (prompt is not None and last_line == prompt):
             if prompt is None and not include_response:
                 return last_line
-            text = _PAGER.sub(b"", _clean_terminal(output)).decode("utf-8", "replace")
+            beginning = 0
+            chunks = []
+            for pager_start, pager_end in pager_ranges:
+                chunks.append(output[beginning:pager_start])
+                beginning = pager_end
+            chunks.append(output[beginning:])
+            body = _clean_terminal(b"".join(chunks))
+            text = _config_text(body) if config else body.decode("utf-8", "replace")
             return (last_line, text) if include_response else text
 
     if monotonic() >= deadline:
@@ -344,23 +383,46 @@ def _read_huawei(channel, deadline, prompt_pattern, prompt=None, *, include_resp
     raise RouterSSHError("incomplete_output", "A sessão SSH terminou antes de retornar a configuração completa.")
 
 
+def _huawei_text(output, prompt, command):
+    lines = output.split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    prompt_text = prompt.decode("utf-8", "replace")
+    if lines and lines[-1].strip() == prompt_text:
+        lines.pop()
+    first = 0
+    echo = (prompt_text, command, "Command:")
+    for index, line in enumerate(lines):
+        visible = line.strip()
+        if not visible:
+            continue
+        if (visible in echo or visible.removeprefix(prompt_text).lstrip() == command
+                or _HUAWEI_OPTION.fullmatch(visible.encode("utf-8"))):
+            first = index + 1
+        else:
+            break
+    return "\n".join(lines[first:]) + "\n"
+
+
 def _huawei_config(client, platform, deadline):
     prompt_pattern = _OLT_PROMPT if platform == "huawei-olt" else _VRP_PROMPT
+    commands = (_DISPLAY_CONFIG + " include-default", _DISPLAY_CONFIG) if platform == "vrp" else (_DISPLAY_CONFIG,)
     with _open_session(client) as channel:
         channel.get_pty(term="vt100", width=511, height=24)
         channel.invoke_shell()
         prompt = _read_huawei(channel, deadline, prompt_pattern)
-        channel.sendall((_DISPLAY_CONFIG + "\n").encode("ascii"))
-        output = _read_huawei(channel, deadline, prompt_pattern, prompt)
-    lines = [line for line in output.splitlines() if line.strip()]
-    prompt_text = prompt.decode("utf-8", "replace")
-    lines = [line for line in lines if line.strip() not in {
-        prompt_text, _DISPLAY_CONFIG, prompt_text + _DISPLAY_CONFIG, "Command:",
-    } and not _HUAWEI_OPTION.search(line.encode("utf-8"))]
-    text = "\n".join(lines).strip()
-    if not text or _COMMAND_REJECTED.search(text) or not re.search(r"^\s*(?:#\s*$|return\s*$|\[[^\]\n]+\]\s*$)", text, re.I | re.M):
-        raise RouterSSHError("command_rejected", "O equipamento Huawei não retornou a configuração. Confira o perfil e se a conta permite consultar a configuração ativa.")
-    return text
+        for command in commands:
+            channel.sendall((command + "\n").encode("ascii"))
+            output = _read_huawei(channel, deadline, prompt_pattern, prompt, config=True)
+            text = _huawei_text(output, prompt, command)
+            looks_like_config = _HUAWEI_CONFIG.search(text) is not None
+            denied = _COMMAND_REJECTED.search(text) is not None
+            if command != _DISPLAY_CONFIG and not looks_like_config and _HUAWEI_OPTION_REJECTED.search(text):
+                continue
+            if looks_like_config and not denied:
+                return text
+            break
+    raise RouterSSHError("command_rejected", "O equipamento Huawei não retornou a configuração. Confira o perfil e se a conta permite consultar a configuração ativa.")
 
 
 def test_connection(*, host, port, username, platform, fingerprint=None, password=None):

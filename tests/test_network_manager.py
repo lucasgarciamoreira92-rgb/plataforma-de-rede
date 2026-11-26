@@ -11,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from router_connections import RouterConnectionStore
 from router_passwords import PasswordStoreError
-from router_ssh import RouterHostKeyUnknown, RouterSSHError
+from router_ssh import RouterHostKeyUnknown, RouterOSConfig, RouterSSHError
 from server import LayoutStore, LocalServer, NetworkMap, TERMINAL_ROUTE
 
 
@@ -21,7 +21,7 @@ CURRENT_CONFIG = """# 2026-11-26 by RouterOS 7.18
 # Interface SSH: sfp1 Sala Norte
 /interface ethernet set [ find default-name=ether1 ] comment="Uplink Norte"
 /ip address add address=192.0.2.1/24 interface=ether1
-/ppp secret add name=sample password=discard-me
+/ppp secret add name=sample password=fixture-ppp-password
 """
 NEW_IP = "198.51.100.1/24"
 UPDATED_CONFIG = CURRENT_CONFIG + f'/ip address add address={NEW_IP} interface=ether1\n'
@@ -121,7 +121,8 @@ class NetworkManagerTest(unittest.TestCase):
         with patch("router_connections.collect_config", return_value=CURRENT_CONFIG):
             status, data = self.request("/api/device/ssh/collect", "POST", {"node_id": "first", "password": "login-only"})
         self.assertEqual(status, 200)
-        self.assertNotIn("discard-me", data["snapshot"]["config"])
+        self.assertEqual(data["snapshot"]["config"], CURRENT_CONFIG)
+        self.assertTrue(data["snapshot"]["complete"])
         self.assertNotIn("change_state_digest", data["snapshot"])
 
     def preview_ip(self):
@@ -168,7 +169,7 @@ class NetworkManagerTest(unittest.TestCase):
         self.assertTrue(topology["nodes"][0]["ssh_collected_at"])
         stored = next(self.ssh_directory.glob("*.json")).read_text(encoding="utf-8")
         self.assertNotIn("login-only", stored)
-        self.assertNotIn("discard-me", stored)
+        self.assertIn("fixture-ppp-password", stored)
 
     def test_remote_conflict_preserves_snapshot(self):
         self.configure_and_collect()
@@ -441,6 +442,76 @@ class NetworkManagerTest(unittest.TestCase):
         self.assertEqual(session["warning"], "As Chaves recusaram o acesso.")
         self.assertEqual(self.request(TERMINAL_ROUTE + "/close", "POST", session)[0], 200)
         self.assertEqual(keychain.items, {})
+
+    def test_huawei_snapshot_keeps_all_lines_for_later_analysis(self):
+        settings = {**self.connection_settings(), "platform": "vrp", "fingerprint": HOST_FINGERPRINT}
+        route = "/api/device/ssh"
+        self.assertEqual(self.request(route, "PUT", settings)[0], 200)
+        config = (
+            "[V800R023C00]\n#\n~sysname fixture-router\n\n"
+            "aaa\n local-user fixture irreversible-cipher fixture-hash\n#\n"
+            "header login information ^\n  Fixture banner text  \ninterface LoopBack999\n^\n#\n"
+            "snmp-agent community read cipher fixture-community\n"
+            "ssh user fixture service-type stelnet\n"
+            "rsa peer-public-key fixture\n public-key-code begin\n  fixture-key-data\n"
+            " public-key-code end\n peer-public-key end\n#\n"
+            "~interface GigabitEthernet0/0/1\n ~ip address 192.0.2.1 255.255.255.0\n#\nreturn\n"
+        )
+        with patch("router_connections.collect_config", return_value=config):
+            status, result = self.request(route + "/collect", "POST", {
+                "node_id": "first", "password": "login-only",
+            })
+        self.assertEqual(status, 200)
+        snapshot = result["snapshot"]
+        self.assertEqual(snapshot["config"], config)
+        self.assertTrue(snapshot["complete"])
+        self.assertFalse(snapshot["partial"])
+        self.assertIn({"name": "Endereços IP", "count": 1}, snapshot["summary"]["sections"])
+        _, saved = self.request(route + "?node_id=first")
+        self.assertEqual(saved["snapshot"]["config"], config)
+        self.assertEqual(self.request(route + "?node_id=first", origin="http://other.invalid")[0], 403)
+        _, options = self.request("/api/device/changes?node_id=first")
+        self.assertEqual([item["name"] for item in options["interfaces"]], ["GigabitEthernet0/0/1"])
+
+    def test_routeros_interface_metadata_stays_out_of_the_export(self):
+        settings = {**self.connection_settings(), "fingerprint": HOST_FINGERPRINT}
+        route = "/api/device/ssh"
+        self.assertEqual(self.request(route, "PUT", settings)[0], 200)
+        config = "# fixture by RouterOS 7.18\n/ppp secret add name=fixture password=fixture-vendor-secret\n"
+        with patch("router_connections.collect_config", return_value=RouterOSConfig(config, ("sfp1 Sala Norte",))):
+            status, result = self.request(route + "/collect", "POST", {
+                "node_id": "first", "password": "login-only",
+            })
+        self.assertEqual(status, 200)
+        self.assertEqual(result["snapshot"]["config"], config)
+        self.assertNotIn("interface_names", result["snapshot"])
+        _, options = self.request("/api/device/changes?node_id=first")
+        self.assertEqual([item["name"] for item in options["interfaces"]], ["sfp1 Sala Norte"])
+
+    def test_old_masked_snapshot_is_marked_for_new_collection(self):
+        self.configure_and_collect()
+        path = next(self.ssh_directory.glob("*.json"))
+        record = json.loads(path.read_text(encoding="utf-8"))
+        record["snapshot"].pop("complete")
+        record["snapshot"]["config"] = "# coleta antiga\n[… conteúdo sensível omitido …]\n"
+        path.write_text(json.dumps(record), encoding="utf-8")
+        _, result = self.request("/api/device/ssh?node_id=first")
+        self.assertEqual(result["snapshot"]["config"], record["snapshot"]["config"])
+        self.assertFalse(result["snapshot"]["complete"])
+
+    def test_partial_export_keeps_the_equipment_error_in_the_saved_text(self):
+        self.configure_and_collect()
+        partial_config = CURRENT_CONFIG + "#error exporting /ip/firewall (timeout)\n"
+        with patch("router_connections.collect_config", return_value=partial_config):
+            status, result = self.request("/api/device/ssh/collect", "POST", {
+                "node_id": "first", "password": "login-only",
+            })
+        self.assertEqual(status, 200)
+        self.assertTrue(result["snapshot"]["complete"])
+        self.assertTrue(result["snapshot"]["partial"])
+        self.assertEqual(result["snapshot"]["config"], partial_config)
+        _, options = self.request("/api/device/changes?node_id=first")
+        self.assertEqual(options["operations"], [])
 
 
 if __name__ == "__main__":
